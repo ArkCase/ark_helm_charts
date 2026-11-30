@@ -103,7 +103,7 @@ global:
 
 The pods whose chart declares they need the Kubernetes API are labeled `arkcase.com/kube-api-access: "true"`, and get their service account token mounted. The other pods get neither. Currently, those are:
 
-* `core`: its configuration server reads ConfigMaps and Secrets, and Hazelcast and Tomcat discover their cluster peers through the API
+* `core`: its configuration server reads ConfigMaps and Secrets, and Tomcat and JGroups (`KUBE_PING`) discover their cluster peers through the API
 * `messaging`: Artemis discovers its cluster peers through the API (JGroups `KUBE_PING`)
 * `reports`: Pentaho's Tomcat discovers its cluster peers through the API
 
@@ -200,6 +200,7 @@ The charts use this to open the ports their clustering needs:
 | Chart | Port(s) | From | Purpose |
 |---|---|---|---|
 | `core` (`main` and `portal`) | 4000 | Peers | Tomcat session replication (SimpleTcpCluster's receiver) |
+| `core` (`main`) | 7800, 7900 | Peers | JGroups' transport, and its failure detection (FD_SOCK2) |
 | `reports` (`main`) | 4000 | Peers | Tomcat session replication (SimpleTcpCluster's receiver) |
 | `zookeeper` | 2888, 3888 | Peers | Quorum and leader election |
 | `zookeeper` | 2281 | The deployment | Client connections over TLS (`secureClientPort`) |

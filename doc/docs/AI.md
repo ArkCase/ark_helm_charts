@@ -63,6 +63,8 @@ stringData:
 
 _*NOTE: The secret for LLM connectivity MUST exist, or deployment will fail*_
 
+_*NOTE: If Ollama runs in the same cluster (i.e. in another namespace), the deployment's [network policies](Network_Policies.md) must be told to allow ArkCase to reach it, by declaring it as an [egress target](Network_Policies.md#egress-service).*_
+
 ## <a name="special-considerations"></a>Special Considerations
 
 ### TBD ...
