@@ -32,6 +32,7 @@ NetworkPolicies are only enforced if the cluster's network plugin (CNI) supports
 
 * All of the deployment's pods may reach each other, but only on the ports each one publishes through its Service.
 * All of the deployment's pods may resolve names through the cluster's DNS.
+* Clustered pods may reach their own peers on the ports used for clustering, even those their Service doesn't publish (see [Clustering](Clustering.md), and [below](#unpublished-ports)).
 * Nothing outside of the deployment may reach its pods (not even other pods in the same namespace), except on the ports published through the deployment's Ingress (see [Ingress and SSL/TLS Access](Ingress.md)). Since the ingress controller's location (namespace, pod labels, cloud load balancer addresses) isn't known, those ports are open to everyone. NodePort and LoadBalancer services get no such exception.
 * Nothing outside of the deployment may be reached by its pods, except as described [below](#external) for the pods that require it (i.e. ArkCase itself, which talks to e-mail and SSO servers, and other services).
 * Pods may only use the Kubernetes API if their chart declares they need it (see [below](#kube-api)). The other pods don't even get a service account token mounted.
@@ -100,7 +101,11 @@ global:
 
 ## <a name="kube-api"></a>The Kubernetes API
 
-The pods whose chart declares they need the Kubernetes API (currently, only ArkCase's `core` chart, whose configuration server reads ConfigMaps and Secrets) are labeled `arkcase.com/kube-api-access: "true"`, and get their service account token mounted. The other pods get neither.
+The pods whose chart declares they need the Kubernetes API are labeled `arkcase.com/kube-api-access: "true"`, and get their service account token mounted. The other pods get neither. Currently, those are:
+
+* `core`: its configuration server reads ConfigMaps and Secrets, and Hazelcast and Tomcat discover their cluster peers through the API
+* `messaging`: Artemis discovers its cluster peers through the API (JGroups `KUBE_PING`)
+* `reports`: Pentaho's Tomcat discovers its cluster peers through the API
 
 The API's addresses aren't pods, and they may change at any time (i.e. when control plane nodes are replaced). How access to them is granted depends on whether [Kyverno](https://kyverno.io/) is available in the cluster:
 
@@ -189,6 +194,15 @@ service:
                           # "peers" (only the pods behind the same Service), or a list of
                           # NetworkPolicyPeer declarations (i.e. a monitoring namespace)
 ```
+
+The charts use this to open the ports their clustering needs:
+
+| Chart | Port(s) | From | Purpose |
+|---|---|---|---|
+| `core` (`main` and `portal`) | 4000 | Peers | Tomcat session replication (SimpleTcpCluster's receiver) |
+| `reports` (`main`) | 4000 | Peers | Tomcat session replication (SimpleTcpCluster's receiver) |
+| `zookeeper` | 2888, 3888 | Peers | Quorum and leader election |
+| `zookeeper` | 2281 | The deployment | Client connections over TLS (`secureClientPort`) |
 
 ## <a name="limitations"></a>Known Limitations
 
