@@ -144,6 +144,16 @@ persistence:
 # The volume where the data will be stored (RTFM for more info on how to
 # properly declare volumes)
 
+#
+# ArkCase connects to services outside of the namespace (i.e. e-mail, SSO,
+# externally-provided subsystems), so its pods may egress beyond it
+#
+networkPolicy:
+  externalAccess: true
+  # The config server reads ConfigMaps and Secrets (cloud-mapper), and Tomcat (CloudMembershipService)
+  # and JGroups (KUBE_PING) discover their peers, through the Kubernetes API
+  kubeApiAccess: true
+
 service:
   canDebug: true
 
@@ -152,9 +162,20 @@ service:
       - name: https
         protocol: TCP
         port: &https 8443
-      - name: hazelcast
-        protocol: TCP
-        port: 5710
+
+    # Ports the Service doesn't publish, but the pods use among themselves
+    ingress:
+      # Tomcat clustering (SimpleTcpCluster's default receiver)
+      - name: tomcat-cluster
+        port: 4000
+        from: peers
+      # JGroups (jgroups.xml): the TCP transport, and FD_SOCK2 (the transport's port + 100)
+      - name: jgroups
+        port: 7800
+        from: peers
+      - name: jgroups-fd
+        port: 7900
+        from: peers
 
     probes: &mainProbes
       enabled: true
@@ -187,6 +208,13 @@ service:
       - name: https
         protocol: TCP
         port: &https 8443
+
+    # Ports the Service doesn't publish, but the pods use among themselves
+    ingress:
+      # Tomcat clustering (SimpleTcpCluster's default receiver)
+      - name: tomcat-cluster
+        port: 4000
+        from: peers
 
     probes:
       <<: *mainProbes
