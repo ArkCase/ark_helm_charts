@@ -88,12 +88,18 @@ may switch off a target declared elsewhere, without repeating it). Each declarat
             - configMap:          # Read from a ConfigMap (or a secret)
                 namespace: "arkcase-system"
                 name: "aws-ip-ranges"
-                keys: [ "s3" ]    # Optional: all of its keys by default
+                keys:             # Optional: all of its keys by default
+                  - "s3"          # A key
+                  - "/^s3-/"      # Or the keys matching a regex (/regex/i to ignore case), if any
           ports: [ 443 ]
           from: "vsdb/milvus"     # Optional (see below)
 
-    Each key read from a ConfigMap or Secret holds CIDRs separated by whitespace or commas (with
-    optional comments from "#" to the end of the line). They're looked up when the chart is deployed,
+    Each key read from a ConfigMap or Secret holds CIDRs separated by whitespace (including line
+    breaks) or commas, with optional comments from "#" to the end of the line. Patterns match any
+    part of a key (anchor them with ^ and $ to match it whole), and each key is read once, however
+    many times it's named or matched. Keys that don't exist, or that hold no CIDRs, add nothing (only
+    a ConfigMap or Secret that doesn't exist is an error), and a target left with no ranges at all
+    gets no policy (so it opens nothing). They're looked up when the chart is deployed,
     so they must exist by then (or the deployment fails). Offline renders (i.e. helm template) can't
     see them, and leave the target's policy out. There's no way to leave addresses out of the ranges:
     declare (or maintain, in the ConfigMaps or Secrets) only the ranges to reach.
@@ -456,7 +462,8 @@ output is a map with:
   inline: the CIDRs given directly, as maps with the keys "cidr" and "source" (where it was declared,
           for error messages), as __arkcase.network-policy.cidr expects them (they're all valid)
   sources: the ConfigMaps and Secrets to read, as maps with the keys "kind" (ConfigMap or Secret),
-           "namespace", "name", "keys" (empty for all of them), and "source"
+           "namespace", "name", "keys" (empty for all of them; otherwise maps with either the "key"
+           to read, or the "pattern" the keys to read must match), and "source"
 
 Parameter: a dict with two keys:
              - name = the target's name
@@ -500,14 +507,32 @@ Parameter: a dict with two keys:
       {{- $keys := list -}}
       {{- if (hasKey $ref "keys") -}}
         {{- if or (not (kindIs "slice" $ref.keys)) (empty $ref.keys) -}}
-          {{- fail (printf "The value %s.keys must be a non-empty list of key names (leave it out to read all of them)" $at) -}}
+          {{- fail (printf "The value %s.keys must be a non-empty list of key names or patterns (leave it out to read all of them)" $at) -}}
         {{- end -}}
         {{- range $k := $ref.keys -}}
-          {{- if not (regexMatch "^[-._a-zA-Z0-9]+$" ($k | toString)) -}}
-            {{- fail (printf "The value %s.keys has an invalid key name (%s)" $at ($k | toString)) -}}
+          {{- $k = ($k | toString) -}}
+          {{- if (hasPrefix "/" $k) -}}
+            {{- /* A pattern: /regex/, or /regex/i for a case-insensitive one (keys can't contain "/") */ -}}
+            {{- if not (regexMatch "^/(.*)/(i?)$" $k) -}}
+              {{- fail (printf "The value %s.keys has an invalid key pattern (%s): it must be /regex/, or /regex/i to ignore case" $at $k) -}}
+            {{- end -}}
+            {{- $regex := (regexReplaceAll "^/(.*)/(i?)$" $k "${1}") -}}
+            {{- if not $regex -}}
+              {{- fail (printf "The value %s.keys has an empty key pattern (%s): leave out the keys to read all of them" $at $k) -}}
+            {{- end -}}
+            {{- if (eq "i" (regexReplaceAll "^/(.*)/(i?)$" $k "${2}")) -}}
+              {{- $regex = (printf "(?i)%s" $regex) -}}
+            {{- end -}}
+            {{- /* Fails right away if it's not a valid regular expression */ -}}
+            {{- $_ := (mustRegexMatch $regex "") -}}
+            {{- $keys = append $keys (dict "pattern" $regex "declared" $k) -}}
+          {{- else if (regexMatch "^[-._a-zA-Z0-9]+$" $k) -}}
+            {{- $keys = append $keys (dict "key" $k) -}}
+          {{- else -}}
+            {{- fail (printf "The value %s.keys has an invalid key name (%s)" $at $k) -}}
           {{- end -}}
         {{- end -}}
-        {{- $keys = ($ref.keys | uniq) -}}
+        {{- $keys = ($keys | uniq) -}}
       {{- end -}}
       {{- $sources = append $sources (dict "kind" $kind "namespace" $ref.namespace "name" $ref.name "keys" $keys "source" $at) -}}
     {{- else -}}
@@ -526,9 +551,11 @@ Parameter: a dict with two keys:
 {{- /*
 Read the CIDRs held by a ConfigMap or Secret source (see __arkcase.network-policy.egress.cidrs.sources).
 Each key's value holds CIDRs separated by whitespace or commas, with optional comments from "#" to
-the end of the line. The result is a map with "cidrs" (a list of maps with the keys "cidr" and "source",
-as __arkcase.network-policy.cidr expects them), or with "offline" set to true if the render is offline,
-in which case nothing can be read. Online, a missing resource or key, or a key without CIDRs, is an error.
+the end of the line. The keys read are the ones named, plus the ones the patterns match (each one read
+once), or all of them if none are given. The result is a map with "cidrs" (a list of maps with the keys
+"cidr" and "source", as __arkcase.network-policy.cidr expects them), or with "offline" set to true if the
+render is offline, in which case nothing can be read. Keys that don't exist (named, or not matched by a
+pattern), or that hold no CIDRs, add nothing; only valid CIDRs do. Online, a missing resource is an error.
 
 Parameter: a dict with two keys:
              - ctx = the root context (either "." or "$")
@@ -545,28 +572,39 @@ Parameter: a dict with two keys:
     {{- dict "offline" true | toYaml -}}
   {{- else -}}
     {{- $data := ($obj.data | default dict) -}}
-    {{- $keys := $src.keys -}}
-    {{- if not $keys -}}
-      {{- $keys = (keys $data | sortAlpha) -}}
-      {{- if not $keys -}}
-        {{- fail (printf "The %s %s/%s (from %s) has no data" $src.kind $src.namespace $src.name $src.source) -}}
+    {{- $all := (keys $data | sortAlpha) -}}
+    {{- $keys := list -}}
+    {{- if not $src.keys -}}
+      {{- $keys = $all -}}
+    {{- else -}}
+      {{- range $k := $src.keys -}}
+        {{- if $k.pattern -}}
+          {{- /* A pattern may match any number of keys, even none */ -}}
+          {{- range $candidate := $all -}}
+            {{- if (regexMatch $k.pattern $candidate) -}}
+              {{- $keys = append $keys $candidate -}}
+            {{- end -}}
+          {{- end -}}
+        {{- else -}}
+          {{- $keys = append $keys $k.key -}}
+        {{- end -}}
       {{- end -}}
+      {{- /* Each key is read once, however many times it's named or matched */ -}}
+      {{- $keys = ($keys | uniq | sortAlpha) -}}
     {{- end -}}
     {{- $cidrs := list -}}
     {{- range $k := $keys -}}
       {{- if not (hasKey $data $k) -}}
-        {{- fail (printf "The %s %s/%s (from %s) has no key %s" $src.kind $src.namespace $src.name $src.source $k) -}}
+        {{- /* A key that doesn't exist is an empty one: it adds nothing */ -}}
+        {{- continue -}}
       {{- end -}}
       {{- $value := (get $data $k | toString) -}}
       {{- if (eq "Secret" $src.kind) -}}
         {{- $value = (b64dec $value) -}}
       {{- end -}}
       {{- $value = (regexReplaceAll "#[^\n]*" $value "") -}}
-      {{- $found := (regexSplit "[\\s,]+" (trim $value) -1 | compact) -}}
-      {{- if not $found -}}
-        {{- fail (printf "The key %s of %s %s/%s (from %s) holds no CIDRs" $k $src.kind $src.namespace $src.name $src.source) -}}
-      {{- end -}}
-      {{- range $c := $found -}}
+      {{- /* A key without CIDRs adds nothing */ -}}
+      {{- range $c := (regexSplit "[\\s,]+" (trim $value) -1 | compact) -}}
         {{- $cidrs = append $cidrs (dict "cidr" $c "source" (printf "%s %s/%s, key %s (from %s)" $src.kind $src.namespace $src.name $k $src.source)) -}}
       {{- end -}}
     {{- end -}}
@@ -682,7 +720,10 @@ Parameter: a dict with three keys:
           {{- $to = append $to (dict "ipBlock" (dict "cidr" $r.cidr)) -}}
         {{- end -}}
       {{- end -}}
-      {{- $result = dict "comment" "IP ranges" "to" $to "ports" $ports -}}
+      {{- /* No ranges (i.e. patterns that matched no keys): no policy, since an empty "to" would allow everything */ -}}
+      {{- if $to -}}
+        {{- $result = dict "comment" "IP ranges" "to" $to "ports" $ports -}}
+      {{- end -}}
     {{- end -}}
   {{- else -}}
     {{- $to := dict -}}
