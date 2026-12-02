@@ -671,20 +671,74 @@ spec:
   podSelector:
     matchLabels: {{- $model.selector | toYaml | nindent 6 }}
   policyTypes: [ "Ingress" ]
-  ingress:
-    # The service's ports, from the release's pods
-    - from:
-        - {{ include "__arkcase.network-policy.peer.release" $ctx | indent 10 | trim }}
-      ports: {{- include "__arkcase.network-policy.ports" $model.ports | nindent 8 }}
-    {{- with (include "__arkcase.network-policy.ingress.extra" (dict "ctx" $ctx "model" $model) | fromYamlArray) }}
-    # Ports the service doesn't publish
-    {{- toYaml . | nindent 4 }}
-    {{- end }}
+    {{- /* The service's ports, from the release's pods */ -}}
+    {{- $rules := list (dict "from" (list (include "__arkcase.network-policy.peer.release" $ctx | fromYaml)) "ports" (include "__arkcase.network-policy.ports" $model.ports | fromYamlArray)) }}
+    {{- /* Ports the service doesn't publish */ -}}
+    {{- $rules = concat $rules (include "__arkcase.network-policy.ingress.extra" (dict "ctx" $ctx "model" $model) | fromYamlArray) }}
+    {{- /* Ports the Ingress routes to, from anywhere: its controller may be in-cluster, or a cloud load balancer */ -}}
     {{- with (include "__arkcase.network-policy.ingress.published" (merge (dict "ctx" $ctx) $model) | fromYamlArray) }}
-    # Ports the Ingress routes to: its controller may be anywhere (in-cluster, or a cloud load balancer)
-    - ports: {{- include "__arkcase.network-policy.ports" . | nindent 8 }}
+      {{- $rules = append $rules (dict "ports" (include "__arkcase.network-policy.ports" . | fromYamlArray)) }}
     {{- end }}
+  # The service's ports (from the release's pods), the ports it doesn't publish (see service[.part].ingress),
+  # and the ports the Ingress routes to (from anywhere: its controller may be in-cluster, or a cloud load balancer)
+  ingress: {{- include "__arkcase.network-policy.rules.consolidate" (dict "rules" $rules "peers" "from") | nindent 4 }}
   {{- end }}
+{{- end -}}
+
+{{- /*
+Consolidate a list of NetworkPolicy rules without changing what they allow: rules with the same
+peers pool their ports, and the ports open to everyone (in rules without peers) are dropped from
+the other rules. A rule left without ports is dropped altogether, since a rule that lists no ports
+allows all of them. Rules that list no ports to begin with are kept as they are.
+
+Parameter: a dict with two keys:
+             - rules = the list of rules (ingress or egress)
+             - peers = the name of the rules' peers key ("from" for ingress, "to" for egress)
+*/ -}}
+{{- define "__arkcase.network-policy.rules.consolidate" -}}
+  {{- $key := $.peers -}}
+  {{- $order := list -}}
+  {{- $peers := dict -}}
+  {{- $ports := dict -}}
+  {{- $allPorts := list -}}
+  {{- range $r := $.rules -}}
+    {{- if not $r.ports -}}
+      {{- $allPorts = append $allPorts $r -}}
+      {{- continue -}}
+    {{- end -}}
+    {{- /* Rules without peers allow everyone */ -}}
+    {{- $id := "" -}}
+    {{- if and (hasKey $r $key) (get $r $key) -}}
+      {{- $id = (get $r $key | toJson) -}}
+    {{- end -}}
+    {{- if not (hasKey $ports $id) -}}
+      {{- $order = append $order $id -}}
+      {{- $peers = set $peers $id (get $r $key) -}}
+      {{- $ports = set $ports $id list -}}
+    {{- end -}}
+    {{- $ports = set $ports $id (concat (get $ports $id) $r.ports) -}}
+  {{- end -}}
+
+  {{- $open := (get $ports "" | default list) -}}
+  {{- $result := list -}}
+  {{- range $id := $order -}}
+    {{- $p := list -}}
+    {{- range $port := (get $ports $id | uniq) -}}
+      {{- if or (not $id) (not (has $port $open)) -}}
+        {{- $p = append $p $port -}}
+      {{- end -}}
+    {{- end -}}
+    {{- if not $p -}}
+      {{- /* All its ports are open to everyone already */ -}}
+      {{- continue -}}
+    {{- end -}}
+    {{- $rule := dict "ports" $p -}}
+    {{- if $id -}}
+      {{- $rule = set $rule $key (get $peers $id) -}}
+    {{- end -}}
+    {{- $result = append $result $rule -}}
+  {{- end -}}
+  {{- concat $result $allPorts | toYaml -}}
 {{- end -}}
 
 {{- /*
@@ -788,12 +842,21 @@ spec:
     - name: servicePorts
       expression: >-
         variables.service.spec.ports.map(p, dyn({"protocol": dyn(has(p.protocol) ? p.protocol : "TCP"), "port": dyn(p.port)}))
+    - name: endpointPeers
+      expression: >-
+        variables.addresses.map(a, dyn({"ipBlock": dyn({"cidr": dyn(a + (a.contains(":") ? "/128" : "/32"))})}))
+    - name: servicePeers
+      expression: >-
+        [ dyn({"ipBlock": dyn({"cidr": dyn(variables.service.spec.clusterIP + (variables.service.spec.clusterIP.contains(":") ? "/128" : "/32"))})}) ]
+    # A single rule if the endpoints serve the API on the same ports as the Service (i.e. 443 on EKS)
     - name: egress
       expression: >-
-        (size(variables.addresses) > 0
-          ? [ dyn({"to": dyn(variables.addresses.map(a, dyn({"ipBlock": dyn({"cidr": dyn(a + (a.contains(":") ? "/128" : "/32"))})}))), "ports": dyn(variables.endpointPorts)}) ]
-          : [])
-        + [ dyn({"to": dyn([ dyn({"ipBlock": dyn({"cidr": dyn(variables.service.spec.clusterIP + (variables.service.spec.clusterIP.contains(":") ? "/128" : "/32"))})}) ]), "ports": dyn(variables.servicePorts)}) ]
+        size(variables.endpointPeers) == 0
+          ? [ dyn({"to": dyn(variables.servicePeers), "ports": dyn(variables.servicePorts)}) ]
+          : (variables.endpointPorts == variables.servicePorts
+            ? [ dyn({"to": dyn(variables.endpointPeers + variables.servicePeers), "ports": dyn(variables.servicePorts)}) ]
+            : [ dyn({"to": dyn(variables.endpointPeers), "ports": dyn(variables.endpointPorts)}),
+                dyn({"to": dyn(variables.servicePeers), "ports": dyn(variables.servicePorts)}) ])
     - name: networkPolicy
       expression: >-
         {
