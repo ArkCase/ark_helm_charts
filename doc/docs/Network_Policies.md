@@ -11,10 +11,12 @@
     * [Public Addresses](#external-public)
     * [Private Addresses](#external-private)
 * [The Kubernetes API](#kube-api)
-* [Pods Elsewhere in the Cluster](#egress)
+* [Other Destinations (Egress Targets)](#egress)
     * [Services](#egress-service)
     * [Explicit Destinations](#egress-explicit)
+    * [IP Ranges](#egress-cidrs)
     * [Which Pods Get Access](#egress-from)
+    * [Switching Targets Off](#egress-enabled)
 * [Ports a Service Doesn't Publish (Chart Development)](#unpublished-ports)
 * [Known Limitations](#limitations)
 
@@ -96,6 +98,8 @@ global:
         - "10.0.32.0/20"
 ```
 
+These ranges are open on all ports, to all the pods with access beyond the release. To open them only on some ports, or to other pods, use an [IP range target](#egress-cidrs) instead.
+
 ***NOTE**: on AWS, some services' addresses are private when reached from within the VPC, even when they also have public ones: RDS instances always resolve to their private addresses, and so do services reached through interface VPC endpoints with private DNS enabled (i.e. SQS, SES, STS). Allow the subnets those live in (i.e. the RDS subnet group's), rather than individual addresses, since an RDS instance's address changes when it fails over. Avoid allowing subnets that also hold pods, since that would also open access to pods in other namespaces (with the VPC CNI, pods get their addresses from the VPC's subnets).*
 
 ## <a name="kube-api"></a>The Kubernetes API
@@ -107,9 +111,9 @@ The API's addresses aren't pods, and they may change at any time (i.e. when cont
 * With Kyverno **1.19.1** or later (Helm chart **3.9.2** or later), the deployment includes a `GeneratingPolicy` which creates a NetworkPolicy that allows access to the API's current addresses, and keeps it in sync as they change. The `GeneratingPolicy` is cluster-scoped, and named `${namespace}-${fullname}-kube-api` (see [below](#egress) for `${fullname}`). No additional permissions need to be granted to Kyverno.
 * Without Kyverno, access "fails open": those pods may reach all addresses in the private network ranges, on all ports.
 
-## <a name="egress"></a>Pods Elsewhere in the Cluster
+## <a name="egress"></a>Other Destinations (Egress Targets)
 
-Pods in other namespaces (or deployed by other releases in the same namespace), such as a self-hosted LLM, may be made reachable by declaring them as egress targets: a map of target names (lowercase alphanumerics and dashes) to their descriptions. Each one renders its own NetworkPolicy(ies), named `${fullname}-egress-${target}`, where `${fullname}` is the release's name followed by `-app` (i.e. `arkcase-app` for a release named `arkcase`), or just the release's name if it already contains `app`. A target set to `null` or `false` is ignored, so one declared elsewhere may be disabled.
+Destinations outside of the deployment may be made reachable by declaring them as egress targets: pods in other namespaces (or deployed by other releases in the same namespace), such as a self-hosted LLM, or IP ranges, such as a cloud storage service's. Unlike [access beyond the release](#external), each target opens only its own destinations, on its own ports, to the pods it names. Targets are a map of target names (lowercase alphanumerics and dashes) to their descriptions, each of which takes one of the three forms below. Each one renders its own NetworkPolicy(ies), named `${fullname}-egress-${target}`, where `${fullname}` is the release's name followed by `-app` (i.e. `arkcase-app` for a release named `arkcase`), or just the release's name if it already contains `app`.
 
 ### <a name="egress-service"></a>Services
 
@@ -153,6 +157,35 @@ global:
             endPort: 30100
 ```
 
+### <a name="egress-cidrs"></a>IP Ranges
+
+A target may also be a set of IPv4 ranges (public or private), in which case its ports must be declared as well (as for [explicit destinations](#egress-explicit)):
+
+```yaml
+global:
+  networkPolicy:
+    egress:
+      s3:
+        cidrs:
+          - "52.216.0.0/15"
+          - "3.5.0.0/19"
+        # Optional: ranges to leave out, each strictly within one of the above
+        except:
+          - "52.217.10.0/24"
+        ports: [ 443 ]
+        from: "vsdb/milvus"
+```
+
+For instance, the S3 ranges for a region are published by AWS:
+
+```bash
+curl -s https://ip-ranges.amazonaws.com/ip-ranges.json | jq -r '.prefixes[] | select(.service == "S3" and .region == "us-east-1") | .ip_prefix'
+```
+
+They're also available to Terraform as the managed prefix list `com.amazonaws.${region}.s3` (which is also what S3 gateway endpoints route by). If S3 is reached through an interface VPC endpoint with private DNS instead, use the endpoint's addresses (or its subnets).
+
+***NOTE**: private ranges that overlap the subnets the pods live in (on EKS with the VPC CNI, pods get their addresses from the VPC's subnets) also open access to the pods in other namespaces with those addresses.*
+
 ### <a name="egress-from"></a>Which Pods Get Access
 
 By default, a target may be reached by the pods with [access beyond the release](#external). Its `from` value may select other pods instead (either one value, or a list of them):
@@ -175,6 +208,20 @@ Each `from` value (other than `external`) renders its own NetworkPolicy, named `
 
 ***NOTE**: the target's own namespace may have NetworkPolicies of its own, which must also allow the deployment's pods in.*
 
+### <a name="egress-enabled"></a>Switching Targets Off
+
+Each target may be switched off via its `enabled` flag (`true` by default). The rest of a switched off target isn't even validated, so another values file may switch off a target declared elsewhere without repeating it:
+
+```yaml
+global:
+  networkPolicy:
+    egress:
+      ollama:
+        enabled: false
+```
+
+Setting a target to `null` in a values file removes it altogether.
+
 ## <a name="unpublished-ports"></a>Ports a Service Doesn't Publish (Chart Development)
 
 Each chart opens its Service's ports to the rest of the deployment. Ports the pods use without publishing them through the Service (i.e. for clustering, or monitoring) may be opened in the chart's `values.yaml`, under `service.ingress` (or `service.${part}.ingress`, for charts with several parts):
@@ -192,6 +239,6 @@ service:
 
 ## <a name="limitations"></a>Known Limitations
 
-* [Externally-provided services](External_Services.md) are only reachable from the pods with [access beyond the release](#external), and only on public addresses unless their private ones are [allowed](#external-private). Pods of other subsystems that consume them directly (i.e. Pentaho's connection to an external database) can't reach them.
+* [Externally-provided services](External_Services.md) are only reachable from the pods with [access beyond the release](#external), and only on public addresses unless their private ones are [allowed](#external-private). Pods of other subsystems that consume them directly (i.e. Pentaho's connection to an external database) need an [IP range target](#egress-cidrs) to reach them.
 * Monitoring systems in other namespaces can't scrape the pods' metrics.
 * IPv6 egress beyond the release is closed.
