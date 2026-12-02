@@ -115,12 +115,24 @@ persistence:
 licenses:
   - "pentaho"
 
+#
+# Pentaho's Tomcat discovers its cluster peers through the Kubernetes API (CloudMembershipService)
+#
+networkPolicy:
+  kubeApiAccess: true
+
 service:
   main:
     ports:
       - name: https
         protocol: TCP
         port: &https 8443
+    # Ports the Service doesn't publish, but the pods use among themselves
+    ingress:
+      # Tomcat clustering (SimpleTcpCluster's default receiver)
+      - name: tomcat-cluster
+        port: 4000
+        from: peers
     probes:
       enabled: true
       spec:
