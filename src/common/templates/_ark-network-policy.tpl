@@ -81,12 +81,23 @@ may switch off a target declared elsewhere, without repeating it). Each declarat
   * or IP ranges (IPv4 only, public or private), whose ports must be declared:
 
         s3:
-          cidrs:                  # The ranges to reach
-            - "52.216.0.0/15"
+          cidrs:                  # The ranges to reach, from any number of sources:
+            - "52.216.0.0/15"     # A CIDR (or a single address, i.e. a /32)
+            - list:               # CIDRs, grouped
+                - "3.5.0.0/19"
+            - configMap:          # Read from a ConfigMap (or a secret)
+                namespace: "arkcase-system"
+                name: "aws-ip-ranges"
+                keys: [ "s3" ]    # Optional: all of its keys by default
           except:                 # Optional: ranges to leave out, each within one of the above
             - "52.217.10.0/24"
           ports: [ 443 ]
           from: "vsdb/milvus"     # Optional (see below)
+
+    Each key read from a ConfigMap or Secret holds CIDRs separated by whitespace or commas (with optional comments
+    from "#" to the end of the line). They're looked up when the chart is deployed, so they must exist
+    by then (or the deployment fails). Offline renders (i.e. helm template) can't see them, and leave
+    the target's policy out.
 
 The pods allowed to reach each target are given by its "from" value: either one, or a list, of
 "external" (the default: the release's pods allowed external access, see above), "release" (all of
@@ -221,6 +232,10 @@ Parameter: the CIDR, or a dict with the CIDR as "cidr" and the setting it came f
     {{- $source = ($.source | default $source) -}}
   {{- end -}}
   {{- $octet := "(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])" -}}
+  {{- if (regexMatch (printf "^%s(\\.%s){3}$" $octet $octet) $cidr) -}}
+    {{- /* A single address */ -}}
+    {{- $cidr = (printf "%s/32" $cidr) -}}
+  {{- end -}}
   {{- if not (regexMatch (printf "^%s(\\.%s){3}/(3[0-2]|[12]?[0-9])$" $octet $octet) $cidr) -}}
     {{- fail (printf "Invalid IPv4 CIDR [%s] in %s (only IPv4 is supported)" $cidr $source) -}}
   {{- end -}}
@@ -434,6 +449,133 @@ Parameter: a dict with two keys:
 {{- end -}}
 
 {{- /*
+Validate an egress target's cidrs declaration (see above): a non-empty list whose entries are each a CIDR
+(or a single address), or a map with exactly one key: "list" (a non-empty list of CIDRs), "configMap" or
+"secret" (where to read more CIDRs from: their namespace, name, and optionally the keys to read). The
+output is a map with:
+
+  inline: the CIDRs given directly, as maps with the keys "cidr" and "source" (where it was declared,
+          for error messages), as __arkcase.network-policy.cidr expects them (they're all valid)
+  sources: the ConfigMaps and Secrets to read, as maps with the keys "kind" (ConfigMap or Secret),
+           "namespace", "name", "keys" (empty for all of them), and "source"
+
+Parameter: a dict with two keys:
+             - name = the target's name
+             - cidrs = the target's cidrs declaration
+*/ -}}
+{{- define "__arkcase.network-policy.egress.cidrs.sources" -}}
+  {{- $name := $.name -}}
+  {{- if or (not (kindIs "slice" $.cidrs)) (empty $.cidrs) -}}
+    {{- fail (printf "The value global.networkPolicy.egress.%s.cidrs must be a non-empty list of CIDRs, or of their sources (list, configMap or secret)" $name) -}}
+  {{- end -}}
+  {{- $inline := list -}}
+  {{- $sources := list -}}
+  {{- range $i, $e := $.cidrs -}}
+    {{- $at := (printf "global.networkPolicy.egress.%s.cidrs[%d]" $name $i) -}}
+    {{- $list := list -}}
+    {{- if (kindIs "string" $e) -}}
+      {{- $list = list $e -}}
+    {{- else if and (kindIs "map" $e) (eq 1 (len $e)) (hasKey $e "list") -}}
+      {{- $at = (printf "%s.list" $at) -}}
+      {{- if or (not (kindIs "slice" $e.list)) (empty $e.list) -}}
+        {{- fail (printf "The value %s must be a non-empty list of CIDRs" $at) -}}
+      {{- end -}}
+      {{- $list = $e.list -}}
+    {{- else if and (kindIs "map" $e) (eq 1 (len $e)) (or (hasKey $e "configMap") (hasKey $e "secret")) -}}
+      {{- $kind := (hasKey $e "configMap") | ternary "ConfigMap" "Secret" -}}
+      {{- $ref := (values $e | first) -}}
+      {{- $at = (printf "%s.%s" $at (keys $e | first)) -}}
+      {{- if not (kindIs "map" $ref) -}}
+        {{- fail (printf "The value %s must be a map with the namespace, name, and (optionally) keys to read" $at) -}}
+      {{- end -}}
+      {{- $unknown := (omit $ref "namespace" "name" "keys" | keys | sortAlpha) -}}
+      {{- if $unknown -}}
+        {{- fail (printf "The value %s has unknown keys: %s" $at (join ", " $unknown)) -}}
+      {{- end -}}
+      {{- if not (regexMatch "^[a-z0-9]([a-z0-9-]*[a-z0-9])?$" ($ref.namespace | default "" | toString)) -}}
+        {{- fail (printf "The value %s.namespace is required, and must be a valid namespace name (%s)" $at ($ref.namespace | default "" | toString)) -}}
+      {{- end -}}
+      {{- if not (regexMatch "^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$" ($ref.name | default "" | toString)) -}}
+        {{- fail (printf "The value %s.name is required, and must be a valid %s name (%s)" $at $kind ($ref.name | default "" | toString)) -}}
+      {{- end -}}
+      {{- $keys := list -}}
+      {{- if (hasKey $ref "keys") -}}
+        {{- if or (not (kindIs "slice" $ref.keys)) (empty $ref.keys) -}}
+          {{- fail (printf "The value %s.keys must be a non-empty list of key names (leave it out to read all of them)" $at) -}}
+        {{- end -}}
+        {{- range $k := $ref.keys -}}
+          {{- if not (regexMatch "^[-._a-zA-Z0-9]+$" ($k | toString)) -}}
+            {{- fail (printf "The value %s.keys has an invalid key name (%s)" $at ($k | toString)) -}}
+          {{- end -}}
+        {{- end -}}
+        {{- $keys = ($ref.keys | uniq) -}}
+      {{- end -}}
+      {{- $sources = append $sources (dict "kind" $kind "namespace" $ref.namespace "name" $ref.name "keys" $keys "source" $at) -}}
+    {{- else -}}
+      {{- fail (printf "The value %s must be a CIDR, or a map with exactly one key: list, configMap or secret" $at) -}}
+    {{- end -}}
+    {{- range $c := $list -}}
+      {{- $c = (dict "cidr" $c "source" $at) -}}
+      {{- /* Fails right away if it's not valid */ -}}
+      {{- $_ := (include "__arkcase.network-policy.cidr" $c) -}}
+      {{- $inline = append $inline $c -}}
+    {{- end -}}
+  {{- end -}}
+  {{- dict "inline" $inline "sources" $sources | toYaml -}}
+{{- end -}}
+
+{{- /*
+Read the CIDRs held by a ConfigMap or Secret source (see __arkcase.network-policy.egress.cidrs.sources).
+Each key's value holds CIDRs separated by whitespace or commas, with optional comments from "#" to
+the end of the line. The result is a map with "cidrs" (a list of maps with the keys "cidr" and "source",
+as __arkcase.network-policy.cidr expects them), or with "offline" set to true if the render is offline,
+in which case nothing can be read. Online, a missing resource or key, or a key without CIDRs, is an error.
+
+Parameter: a dict with two keys:
+             - ctx = the root context (either "." or "$")
+             - source = the source, as validated by __arkcase.network-policy.egress.cidrs.sources
+*/ -}}
+{{- define "__arkcase.network-policy.egress.cidrs.read" -}}
+  {{- $ctx := $.ctx -}}
+  {{- $src := $.source -}}
+  {{- $obj := (lookup "v1" $src.kind $src.namespace $src.name) -}}
+  {{- if not $obj -}}
+    {{- if (include "__arkcase.network-policy.online" $ctx) -}}
+      {{- fail (printf "The %s %s/%s (from %s) doesn't exist" $src.kind $src.namespace $src.name $src.source) -}}
+    {{- end -}}
+    {{- dict "offline" true | toYaml -}}
+  {{- else -}}
+    {{- $data := ($obj.data | default dict) -}}
+    {{- $keys := $src.keys -}}
+    {{- if not $keys -}}
+      {{- $keys = (keys $data | sortAlpha) -}}
+      {{- if not $keys -}}
+        {{- fail (printf "The %s %s/%s (from %s) has no data" $src.kind $src.namespace $src.name $src.source) -}}
+      {{- end -}}
+    {{- end -}}
+    {{- $cidrs := list -}}
+    {{- range $k := $keys -}}
+      {{- if not (hasKey $data $k) -}}
+        {{- fail (printf "The %s %s/%s (from %s) has no key %s" $src.kind $src.namespace $src.name $src.source $k) -}}
+      {{- end -}}
+      {{- $value := (get $data $k | toString) -}}
+      {{- if (eq "Secret" $src.kind) -}}
+        {{- $value = (b64dec $value) -}}
+      {{- end -}}
+      {{- $value = (regexReplaceAll "#[^\n]*" $value "") -}}
+      {{- $found := (regexSplit "[\\s,]+" (trim $value) -1 | compact) -}}
+      {{- if not $found -}}
+        {{- fail (printf "The key %s of %s %s/%s (from %s) holds no CIDRs" $k $src.kind $src.namespace $src.name $src.source) -}}
+      {{- end -}}
+      {{- range $c := $found -}}
+        {{- $cidrs = append $cidrs (dict "cidr" $c "source" (printf "%s %s/%s, key %s (from %s)" $src.kind $src.namespace $src.name $k $src.source)) -}}
+      {{- end -}}
+    {{- end -}}
+    {{- dict "cidrs" $cidrs | toYaml -}}
+  {{- end -}}
+{{- end -}}
+
+{{- /*
 Compute the destinations ("to", a list of NetworkPolicyPeer) and ports for an egress target (see above),
 as a map with those keys, or an empty map if the target can't be resolved because the render is offline
 
@@ -497,48 +639,67 @@ Parameter: a dict with three keys:
     {{- if $explicit -}}
       {{- fail (printf "The egress target global.networkPolicy.egress.%s declares IP ranges (cidrs), so it can't also declare %s" $name (join ", " $explicit)) -}}
     {{- end -}}
-    {{- if or (not (kindIs "slice" $target.cidrs)) (empty $target.cidrs) -}}
-      {{- fail (printf "The egress target global.networkPolicy.egress.%s must declare its IP ranges (cidrs) as a non-empty list" $name) -}}
-    {{- end -}}
     {{- $source := (printf "global.networkPolicy.egress.%s" $name) -}}
-    {{- $ranges := list -}}
-    {{- $seen := list -}}
-    {{- range $c := $target.cidrs -}}
-      {{- $range := (include "__arkcase.network-policy.cidr" (dict "cidr" $c "source" (printf "%s.cidrs" $source)) | fromYaml) -}}
-      {{- if not (has $range.cidr $seen) -}}
-        {{- $seen = append $seen $range.cidr -}}
-        {{- $ranges = append $ranges (dict "range" $range "except" list) -}}
-      {{- end -}}
-    {{- end -}}
 
+    {{- /* Validate everything that can be validated offline first */ -}}
+    {{- $parsed := (include "__arkcase.network-policy.egress.cidrs.sources" (dict "name" $name "cidrs" $target.cidrs) | fromYaml) -}}
+    {{- $cidrs := ($parsed.inline | default list) -}}
+    {{- $sources := ($parsed.sources | default list) -}}
     {{- $except := ($target.except | default list) -}}
     {{- if not (kindIs "slice" $except) -}}
       {{- fail (printf "The value %s.except must be a list of CIDRs (it's a %s)" $source (kindOf $except)) -}}
     {{- end -}}
+    {{- $holes := list -}}
     {{- range $c := $except -}}
-      {{- $hole := (include "__arkcase.network-policy.cidr" (dict "cidr" $c "source" (printf "%s.except" $source)) | fromYaml) -}}
-      {{- $within := false -}}
-      {{- range $r := $ranges -}}
-        {{- if and (gt (int $hole.prefix) (int $r.range.prefix)) (include "__arkcase.network-policy.cidr.within" (dict "inner" $hole "outer" $r.range)) -}}
-          {{- $within = true -}}
-          {{- $_ := set $r "except" (append $r.except $hole.cidr | uniq) -}}
-        {{- end -}}
-      {{- end -}}
-      {{- if not $within -}}
-        {{- fail (printf "The CIDR %s in %s.except isn't strictly within any of the target's IP ranges (cidrs)" $c $source) -}}
-      {{- end -}}
-    {{- end -}}
-
-    {{- $to := list -}}
-    {{- range $r := $ranges -}}
-      {{- $block := dict "cidr" $r.range.cidr -}}
-      {{- if $r.except -}}
-        {{- $block = set $block "except" $r.except -}}
-      {{- end -}}
-      {{- $to = append $to (dict "ipBlock" $block) -}}
+      {{- $holes = append $holes (include "__arkcase.network-policy.cidr" (dict "cidr" $c "source" (printf "%s.except" $source)) | fromYaml) -}}
     {{- end -}}
     {{- $ports := (include "__arkcase.network-policy.egress.ports" (dict "name" $name "ports" $target.ports) | fromYamlArray) -}}
-    {{- $result = dict "comment" "IP ranges" "to" $to "ports" $ports -}}
+
+    {{- /* Read the sources (only possible when rendering against a cluster) */ -}}
+    {{- $offline := false -}}
+    {{- range $src := $sources -}}
+      {{- $read := (include "__arkcase.network-policy.egress.cidrs.read" (dict "ctx" $ctx "source" $src) | fromYaml) -}}
+      {{- if $read.offline -}}
+        {{- $offline = true -}}
+        {{- break -}}
+      {{- end -}}
+      {{- $cidrs = concat $cidrs $read.cidrs -}}
+    {{- end -}}
+
+    {{- if not $offline -}}
+      {{- $ranges := list -}}
+      {{- $seen := list -}}
+      {{- range $c := $cidrs -}}
+        {{- $range := (include "__arkcase.network-policy.cidr" $c | fromYaml) -}}
+        {{- if not (has $range.cidr $seen) -}}
+          {{- $seen = append $seen $range.cidr -}}
+          {{- $ranges = append $ranges (dict "range" $range "except" list) -}}
+        {{- end -}}
+      {{- end -}}
+
+      {{- range $hole := $holes -}}
+        {{- $within := false -}}
+        {{- range $r := $ranges -}}
+          {{- if and (gt (int $hole.prefix) (int $r.range.prefix)) (include "__arkcase.network-policy.cidr.within" (dict "inner" $hole "outer" $r.range)) -}}
+            {{- $within = true -}}
+            {{- $_ := set $r "except" (append $r.except $hole.cidr | uniq) -}}
+          {{- end -}}
+        {{- end -}}
+        {{- if not $within -}}
+          {{- fail (printf "The CIDR %s in %s.except isn't strictly within any of the target's IP ranges" $hole.cidr $source) -}}
+        {{- end -}}
+      {{- end -}}
+
+      {{- $to := list -}}
+      {{- range $r := $ranges -}}
+        {{- $block := dict "cidr" $r.range.cidr -}}
+        {{- if $r.except -}}
+          {{- $block = set $block "except" $r.except -}}
+        {{- end -}}
+        {{- $to = append $to (dict "ipBlock" $block) -}}
+      {{- end -}}
+      {{- $result = dict "comment" "IP ranges" "to" $to "ports" $ports -}}
+    {{- end -}}
   {{- else -}}
     {{- if (hasKey $target "except") -}}
       {{- fail (printf "The egress target global.networkPolicy.egress.%s declares ranges to leave out (except), but no IP ranges (cidrs)" $name) -}}
