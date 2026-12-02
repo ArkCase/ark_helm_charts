@@ -89,15 +89,14 @@ may switch off a target declared elsewhere, without repeating it). Each declarat
                 namespace: "arkcase-system"
                 name: "aws-ip-ranges"
                 keys: [ "s3" ]    # Optional: all of its keys by default
-          except:                 # Optional: ranges to leave out, each within one of the above
-            - "52.217.10.0/24"
           ports: [ 443 ]
           from: "vsdb/milvus"     # Optional (see below)
 
-    Each key read from a ConfigMap or Secret holds CIDRs separated by whitespace or commas (with optional comments
-    from "#" to the end of the line). They're looked up when the chart is deployed, so they must exist
-    by then (or the deployment fails). Offline renders (i.e. helm template) can't see them, and leave
-    the target's policy out.
+    Each key read from a ConfigMap or Secret holds CIDRs separated by whitespace or commas (with
+    optional comments from "#" to the end of the line). They're looked up when the chart is deployed,
+    so they must exist by then (or the deployment fails). Offline renders (i.e. helm template) can't
+    see them, and leave the target's policy out. There's no way to leave addresses out of the ranges:
+    declare (or maintain, in the ConfigMaps or Secrets) only the ranges to reach.
 
 The pods allowed to reach each target are given by its "from" value: either one, or a list, of
 "external" (the default: the release's pods allowed external access, see above), "release" (all of
@@ -589,14 +588,14 @@ Parameter: a dict with three keys:
   {{- $name := $.name -}}
   {{- $target := $.target -}}
 
-  {{- $unknown := (omit $target "service" "namespace" "pods" "cidrs" "except" "ports" "from" | keys | sortAlpha) -}}
+  {{- $unknown := (omit $target "service" "namespace" "pods" "cidrs" "ports" "from" | keys | sortAlpha) -}}
   {{- if $unknown -}}
     {{- fail (printf "The egress target global.networkPolicy.egress.%s has unknown keys: %s" $name (join ", " $unknown)) -}}
   {{- end -}}
 
   {{- $result := dict -}}
   {{- if (hasKey $target "service") -}}
-    {{- $explicit := (pick $target "namespace" "pods" "cidrs" "except" "ports" | keys | sortAlpha) -}}
+    {{- $explicit := (pick $target "namespace" "pods" "cidrs" "ports" | keys | sortAlpha) -}}
     {{- if $explicit -}}
       {{- fail (printf "The egress target global.networkPolicy.egress.%s declares a service, so it can't also declare %s" $name (join ", " $explicit)) -}}
     {{- end -}}
@@ -645,14 +644,6 @@ Parameter: a dict with three keys:
     {{- $parsed := (include "__arkcase.network-policy.egress.cidrs.sources" (dict "name" $name "cidrs" $target.cidrs) | fromYaml) -}}
     {{- $cidrs := ($parsed.inline | default list) -}}
     {{- $sources := ($parsed.sources | default list) -}}
-    {{- $except := ($target.except | default list) -}}
-    {{- if not (kindIs "slice" $except) -}}
-      {{- fail (printf "The value %s.except must be a list of CIDRs (it's a %s)" $source (kindOf $except)) -}}
-    {{- end -}}
-    {{- $holes := list -}}
-    {{- range $c := $except -}}
-      {{- $holes = append $holes (include "__arkcase.network-policy.cidr" (dict "cidr" $c "source" (printf "%s.except" $source)) | fromYaml) -}}
-    {{- end -}}
     {{- $ports := (include "__arkcase.network-policy.egress.ports" (dict "name" $name "ports" $target.ports) | fromYamlArray) -}}
 
     {{- /* Read the sources (only possible when rendering against a cluster) */ -}}
@@ -673,37 +664,27 @@ Parameter: a dict with three keys:
         {{- $range := (include "__arkcase.network-policy.cidr" $c | fromYaml) -}}
         {{- if not (has $range.cidr $seen) -}}
           {{- $seen = append $seen $range.cidr -}}
-          {{- $ranges = append $ranges (dict "range" $range "except" list) -}}
+          {{- $ranges = append $ranges $range -}}
         {{- end -}}
       {{- end -}}
 
-      {{- range $hole := $holes -}}
-        {{- $within := false -}}
-        {{- range $r := $ranges -}}
-          {{- if and (gt (int $hole.prefix) (int $r.range.prefix)) (include "__arkcase.network-policy.cidr.within" (dict "inner" $hole "outer" $r.range)) -}}
-            {{- $within = true -}}
-            {{- $_ := set $r "except" (append $r.except $hole.cidr | uniq) -}}
-          {{- end -}}
-        {{- end -}}
-        {{- if not $within -}}
-          {{- fail (printf "The CIDR %s in %s.except isn't strictly within any of the target's IP ranges" $hole.cidr $source) -}}
-        {{- end -}}
-      {{- end -}}
-
+      {{- /* Leave out the ranges within others (they add nothing) */ -}}
       {{- $to := list -}}
       {{- range $r := $ranges -}}
-        {{- $block := dict "cidr" $r.range.cidr -}}
-        {{- if $r.except -}}
-          {{- $block = set $block "except" $r.except -}}
+        {{- $redundant := false -}}
+        {{- range $o := $ranges -}}
+          {{- if and (lt (int $o.prefix) (int $r.prefix)) (include "__arkcase.network-policy.cidr.within" (dict "inner" $r "outer" $o)) -}}
+            {{- $redundant = true -}}
+            {{- break -}}
+          {{- end -}}
         {{- end -}}
-        {{- $to = append $to (dict "ipBlock" $block) -}}
+        {{- if not $redundant -}}
+          {{- $to = append $to (dict "ipBlock" (dict "cidr" $r.cidr)) -}}
+        {{- end -}}
       {{- end -}}
       {{- $result = dict "comment" "IP ranges" "to" $to "ports" $ports -}}
     {{- end -}}
   {{- else -}}
-    {{- if (hasKey $target "except") -}}
-      {{- fail (printf "The egress target global.networkPolicy.egress.%s declares ranges to leave out (except), but no IP ranges (cidrs)" $name) -}}
-    {{- end -}}
     {{- $to := dict -}}
     {{- if (hasKey $target "namespace") -}}
       {{- if (kindIs "string" $target.namespace) -}}
