@@ -79,7 +79,7 @@ Those pods may reach any public IPv4 address. Public addresses are all except th
 global:
   networkPolicy:
     external:
-      # Each CIDR must be public (the non-public ones are denied already)
+      # Each CIDR (or single address, i.e. a /32) must be public (the non-public ones are denied already)
       denyPublic:
         - "203.0.113.0/24"
 ```
@@ -94,7 +94,7 @@ Private addresses outside of the cluster (i.e. a database server, or an LDAP ser
 global:
   networkPolicy:
     external:
-      # Each CIDR must be within a non-public range (the public ones are allowed already)
+      # Each CIDR (or single address, i.e. a /32) must be within a non-public range (the public ones are allowed already)
       allowPrivate:
         - "10.0.32.0/20"
 ```
@@ -164,7 +164,7 @@ global:
 
 ### <a name="egress-cidrs"></a>IP Ranges
 
-A target may also be a set of IPv4 ranges (public or private), in which case its ports must be declared as well (as for [explicit destinations](#egress-explicit)):
+A target may also be a set of IPv4 ranges (public or private), in which case its ports must be declared as well (as for [explicit destinations](#egress-explicit)). The ranges may be given directly, or read from ConfigMaps or Secrets (i.e. ones kept up to date by whatever provisions the cluster), in any combination:
 
 ```yaml
 global:
@@ -172,8 +172,21 @@ global:
     egress:
       s3:
         cidrs:
+          # A range, or a single address (i.e. a /32)
           - "52.216.0.0/15"
-          - "3.5.0.0/19"
+          # Ranges, grouped
+          - list:
+              - "3.5.0.0/19"
+              - "203.0.113.25"
+          # Ranges read from a ConfigMap (or a secret)
+          - configMap:
+              namespace: "arkcase-system"   # Required
+              name: "aws-ip-ranges"         # Required
+              # Optional: the keys to read (all of them, by default)
+              keys: [ "s3" ]
+          - secret:
+              namespace: "arkcase-system"
+              name: "partner-networks"
         # Optional: ranges to leave out, each strictly within one of the above
         except:
           - "52.217.10.0/24"
@@ -181,13 +194,48 @@ global:
         from: "vsdb/milvus"
 ```
 
+Each key read from a ConfigMap or Secret holds CIDRs (or single addresses) separated by whitespace or commas, with optional comments from `#` to the end of the line:
+
+```yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: "aws-ip-ranges"
+  namespace: "arkcase-system"
+data:
+  s3: |
+    # com.amazonaws.us-east-1.s3
+    52.216.0.0/15
+    3.5.0.0/19
+```
+
+They're looked up when the chart is deployed (so `helm install` or `helm upgrade` picks up their current contents), and the deployment fails if a ConfigMap or Secret, or a key, doesn't exist, if a key holds no CIDRs, or if any of them is invalid. The account that deploys the chart must be allowed to read them. Offline renders (i.e. `helm template`) can't look them up, so they leave the target's policy out.
+
 For instance, the S3 ranges for a region are published by AWS:
 
 ```bash
 curl -s https://ip-ranges.amazonaws.com/ip-ranges.json | jq -r '.prefixes[] | select(.service == "S3" and .region == "us-east-1") | .ip_prefix'
 ```
 
-They're also available to Terraform as the managed prefix list `com.amazonaws.${region}.s3` (which is also what S3 gateway endpoints route by). If S3 is reached through an interface VPC endpoint with private DNS instead, use the endpoint's addresses (or its subnets).
+They're also available to Terraform as the managed prefix list `com.amazonaws.${region}.s3` (which is also what S3 gateway endpoints route by), which may keep a ConfigMap like the one above up to date:
+
+```hcl
+data "aws_ec2_managed_prefix_list" "s3" {
+  name = "com.amazonaws.${var.region}.s3"
+}
+
+resource "kubernetes_config_map_v1" "aws_ip_ranges" {
+  metadata {
+    name      = "aws-ip-ranges"
+    namespace = "arkcase-system"
+  }
+  data = {
+    s3 = join("\n", sort([for e in data.aws_ec2_managed_prefix_list.s3.entries : e.cidr]))
+  }
+}
+```
+
+If S3 is reached through an interface VPC endpoint with private DNS instead, use the endpoint's addresses (or its subnets).
 
 ***NOTE**: private ranges that overlap the subnets the pods live in (on EKS with the VPC CNI, pods get their addresses from the VPC's subnets) also open access to the pods in other namespaces with those addresses.*
 
