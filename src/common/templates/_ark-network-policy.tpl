@@ -21,8 +21,8 @@ Network policies lock down a release's pods, and then open access to them one se
         the NetworkPolicy in sync (see __arkcase.network-policy.kube-api.policy). Otherwise, it "fails
         open" as "${fullname}-kube-api-fail-open": all ports on the private network ranges (see
         __arkcase.network-policy.kube-api).
-      - "${fullname}-egress-${target}[-${from}]": allows egress to other pods in the cluster, outside of
-        the release, per global.networkPolicy.egress (see below).
+      - "${fullname}-egress-${target}[-${from}]": allows egress to destinations outside of the release
+        (other pods in the cluster, or IP ranges), per global.networkPolicy.egress (see below).
 
   * Each internal service (via arkcase.subsystem.service) renders "${service}-ingress" (named after
     its headless service, if that's the only one rendered), which allows access to the service's
@@ -50,8 +50,11 @@ The policies are rendered by default, and may be disabled via global.networkPoli
 setting global.networkPolicy to false). The name resolution peers may be set in global.networkPolicy.dns
 as a list of NetworkPolicyPeer declarations (the default is the kube-dns pods in kube-system).
 
-Pods elsewhere in the cluster (i.e. a self-hosted LLM in another namespace) may be made reachable via
-global.networkPolicy.egress, a map of target names (lowercase alphanumerics and dashes) to either:
+Destinations outside of the release (i.e. a self-hosted LLM in another namespace, or a cloud storage
+service's addresses) may be made reachable via global.networkPolicy.egress, a map of target names
+(lowercase alphanumerics and dashes) to their declarations. Each may be switched off via its optional
+"enabled" flag (true by default), in which case the rest of it isn't even validated (so a values file
+may switch off a target declared elsewhere, without repeating it). Each declaration is one of:
 
   * a Service, whose pods (via its selector) are reached on its target ports. It's looked up when
     the chart is deployed, so it must exist by then (or the deployment fails). Offline renders
@@ -75,10 +78,20 @@ global.networkPolicy.egress, a map of target names (lowercase alphanumerics and 
               protocol: "UDP"
           from: "release"         # Optional (see below)
 
+  * or IP ranges (IPv4 only, public or private), whose ports must be declared:
+
+        s3:
+          cidrs:                  # The ranges to reach
+            - "52.216.0.0/15"
+          except:                 # Optional: ranges to leave out, each within one of the above
+            - "52.217.10.0/24"
+          ports: [ 443 ]
+          from: "vsdb/milvus"     # Optional (see below)
+
 The pods allowed to reach each target are given by its "from" value: either one, or a list, of
 "external" (the default: the release's pods allowed external access, see above), "release" (all of
 the release's pods), or "${subsystem}[/${part}]" (that subsystem's workload pods, or only those of
-one of its parts). Each one renders its own policy. A target set to null or false is skipped.
+one of its parts). Each one renders its own policy.
 */ -}}
 
 {{- define "arkcase.network-policy.conf" -}}
@@ -121,17 +134,26 @@ one of its parts). Each one renders its own policy. A target set to null or fals
       {{- fail (printf "The value global.networkPolicy.egress must be a map of target names to their declarations (it's a %s)" (kindOf $conf.egress)) -}}
     {{- end -}}
     {{- range $name, $target := $conf.egress -}}
-      {{- if or (kindIs "invalid" $target) (and (kindIs "bool" $target) (not $target)) -}}
-        {{- /* Disabled */ -}}
+      {{- if (kindIs "invalid" $target) -}}
+        {{- /* Removed (Helm removes keys set to null in a values file, but --set may leave them) */ -}}
         {{- continue -}}
       {{- end -}}
       {{- if not (regexMatch "^[a-z0-9]([a-z0-9-]*[a-z0-9])?$" $name) -}}
         {{- fail (printf "The egress target name [%s] in global.networkPolicy.egress must be lowercase alphanumerics and dashes" $name) -}}
       {{- end -}}
       {{- if not (kindIs "map" $target) -}}
-        {{- fail (printf "The value global.networkPolicy.egress.%s must be a map (it's a %s)" $name (kindOf $target)) -}}
+        {{- fail (printf "The value global.networkPolicy.egress.%s must be a map (it's a %s: use its 'enabled' flag to switch it off)" $name (kindOf $target)) -}}
       {{- end -}}
-      {{- $egress = set $egress $name $target -}}
+      {{- if (hasKey $target "enabled") -}}
+        {{- $flag := ($target.enabled | toString | lower) -}}
+        {{- if not (has $flag (list "true" "false")) -}}
+          {{- fail (printf "The value global.networkPolicy.egress.%s.enabled must be true or false (%s)" $name ($target.enabled | toString)) -}}
+        {{- end -}}
+        {{- if (eq "false" $flag) -}}
+          {{- continue -}}
+        {{- end -}}
+      {{- end -}}
+      {{- $egress = set $egress $name (omit $target "enabled") -}}
     {{- end -}}
   {{- end -}}
 
@@ -370,8 +392,50 @@ returns a list object (even if empty) when online, and nothing at all when offli
 {{- end -}}
 
 {{- /*
-Compute the destination ("to") and ports for an egress target (see above), as a map with those keys,
-or an empty map if the target can't be resolved because the render is offline
+Parse the ports declared for an egress target (see above) into a list of NetworkPolicyPort
+
+Parameter: a dict with two keys:
+             - name = the target's name
+             - ports = the target's ports declaration
+*/ -}}
+{{- define "__arkcase.network-policy.egress.ports" -}}
+  {{- $name := $.name -}}
+  {{- if or (not (kindIs "slice" $.ports)) (empty $.ports) -}}
+    {{- fail (printf "The egress target global.networkPolicy.egress.%s must declare its ports as a non-empty list" $name) -}}
+  {{- end -}}
+  {{- $ports := list -}}
+  {{- range $p := $.ports -}}
+    {{- if not (kindIs "map" $p) -}}
+      {{- $p = dict "port" $p -}}
+    {{- end -}}
+    {{- $unknown := (omit $p "port" "protocol" "endPort" | keys | sortAlpha) -}}
+    {{- if $unknown -}}
+      {{- fail (printf "The ports for egress target global.networkPolicy.egress.%s have unknown keys: %s" $name (join ", " $unknown)) -}}
+    {{- end -}}
+    {{- $port := ($p.port | toString) -}}
+    {{- $np := dict "protocol" ($p.protocol | default "TCP" | upper) -}}
+    {{- if (regexMatch "^[1-9][0-9]*$" $port) -}}
+      {{- $np = set $np "port" (atoi $port) -}}
+    {{- else if (regexMatch "^[a-z0-9]([a-z0-9-]*[a-z0-9])?$" $port) -}}
+      {{- $np = set $np "port" $port -}}
+    {{- else -}}
+      {{- fail (printf "The ports for egress target global.networkPolicy.egress.%s must be numbers or names (%s)" $name $port) -}}
+    {{- end -}}
+    {{- if (hasKey $p "endPort") -}}
+      {{- $endPort := ($p.endPort | toString) -}}
+      {{- if or (not (kindIs "int" $np.port)) (not (regexMatch "^[1-9][0-9]*$" $endPort)) (lt (atoi $endPort) $np.port) -}}
+        {{- fail (printf "The ports for egress target global.networkPolicy.egress.%s may only declare an endPort for a numeric port, and no lower than it (%s-%s)" $name $port $endPort) -}}
+      {{- end -}}
+      {{- $np = set $np "endPort" (atoi $endPort) -}}
+    {{- end -}}
+    {{- $ports = append $ports $np -}}
+  {{- end -}}
+  {{- $ports | uniq | toYaml -}}
+{{- end -}}
+
+{{- /*
+Compute the destinations ("to", a list of NetworkPolicyPeer) and ports for an egress target (see above),
+as a map with those keys, or an empty map if the target can't be resolved because the render is offline
 
 Parameter: a dict with three keys:
              - ctx = the root context (either "." or "$")
@@ -383,16 +447,16 @@ Parameter: a dict with three keys:
   {{- $name := $.name -}}
   {{- $target := $.target -}}
 
-  {{- $unknown := (omit $target "service" "namespace" "pods" "ports" "from" | keys | sortAlpha) -}}
+  {{- $unknown := (omit $target "service" "namespace" "pods" "cidrs" "except" "ports" "from" | keys | sortAlpha) -}}
   {{- if $unknown -}}
     {{- fail (printf "The egress target global.networkPolicy.egress.%s has unknown keys: %s" $name (join ", " $unknown)) -}}
   {{- end -}}
 
   {{- $result := dict -}}
   {{- if (hasKey $target "service") -}}
-    {{- $explicit := (pick $target "namespace" "pods" "ports" | keys | sortAlpha) -}}
+    {{- $explicit := (pick $target "namespace" "pods" "cidrs" "except" "ports" | keys | sortAlpha) -}}
     {{- if $explicit -}}
-      {{- fail (printf "The egress target global.networkPolicy.egress.%s declares a service, so it can't also declare %s (they come from the Service)" $name (join ", " $explicit)) -}}
+      {{- fail (printf "The egress target global.networkPolicy.egress.%s declares a service, so it can't also declare %s" $name (join ", " $explicit)) -}}
     {{- end -}}
     {{- $service := ($target.service | toString) -}}
     {{- if not (regexMatch "^([a-z0-9]([a-z0-9-]*[a-z0-9])?/)?[a-z0-9]([a-z0-9-]*[a-z0-9])?$" $service) -}}
@@ -424,11 +488,61 @@ Parameter: a dict with three keys:
         {{- fail (printf "The Service %s/%s for egress target global.networkPolicy.egress.%s has no ports" $namespace $service $name) -}}
       {{- end -}}
       {{- $to := dict "namespaceSelector" (dict "matchLabels" (dict "kubernetes.io/metadata.name" $namespace)) "podSelector" (dict "matchLabels" $svc.spec.selector) -}}
-      {{- $result = dict "comment" (printf "The pods behind Service %s/%s" $namespace $service) "to" $to "ports" ($ports | uniq) -}}
+      {{- $result = dict "comment" (printf "The pods behind Service %s/%s" $namespace $service) "to" (list $to) "ports" ($ports | uniq) -}}
     {{- else if (include "__arkcase.network-policy.online" $ctx) -}}
       {{- fail (printf "The Service %s/%s for egress target global.networkPolicy.egress.%s doesn't exist" $namespace $service $name) -}}
     {{- end -}}
+  {{- else if (hasKey $target "cidrs") -}}
+    {{- $explicit := (pick $target "namespace" "pods" | keys | sortAlpha) -}}
+    {{- if $explicit -}}
+      {{- fail (printf "The egress target global.networkPolicy.egress.%s declares IP ranges (cidrs), so it can't also declare %s" $name (join ", " $explicit)) -}}
+    {{- end -}}
+    {{- if or (not (kindIs "slice" $target.cidrs)) (empty $target.cidrs) -}}
+      {{- fail (printf "The egress target global.networkPolicy.egress.%s must declare its IP ranges (cidrs) as a non-empty list" $name) -}}
+    {{- end -}}
+    {{- $source := (printf "global.networkPolicy.egress.%s" $name) -}}
+    {{- $ranges := list -}}
+    {{- $seen := list -}}
+    {{- range $c := $target.cidrs -}}
+      {{- $range := (include "__arkcase.network-policy.cidr" (dict "cidr" $c "source" (printf "%s.cidrs" $source)) | fromYaml) -}}
+      {{- if not (has $range.cidr $seen) -}}
+        {{- $seen = append $seen $range.cidr -}}
+        {{- $ranges = append $ranges (dict "range" $range "except" list) -}}
+      {{- end -}}
+    {{- end -}}
+
+    {{- $except := ($target.except | default list) -}}
+    {{- if not (kindIs "slice" $except) -}}
+      {{- fail (printf "The value %s.except must be a list of CIDRs (it's a %s)" $source (kindOf $except)) -}}
+    {{- end -}}
+    {{- range $c := $except -}}
+      {{- $hole := (include "__arkcase.network-policy.cidr" (dict "cidr" $c "source" (printf "%s.except" $source)) | fromYaml) -}}
+      {{- $within := false -}}
+      {{- range $r := $ranges -}}
+        {{- if and (gt (int $hole.prefix) (int $r.range.prefix)) (include "__arkcase.network-policy.cidr.within" (dict "inner" $hole "outer" $r.range)) -}}
+          {{- $within = true -}}
+          {{- $_ := set $r "except" (append $r.except $hole.cidr | uniq) -}}
+        {{- end -}}
+      {{- end -}}
+      {{- if not $within -}}
+        {{- fail (printf "The CIDR %s in %s.except isn't strictly within any of the target's IP ranges (cidrs)" $c $source) -}}
+      {{- end -}}
+    {{- end -}}
+
+    {{- $to := list -}}
+    {{- range $r := $ranges -}}
+      {{- $block := dict "cidr" $r.range.cidr -}}
+      {{- if $r.except -}}
+        {{- $block = set $block "except" $r.except -}}
+      {{- end -}}
+      {{- $to = append $to (dict "ipBlock" $block) -}}
+    {{- end -}}
+    {{- $ports := (include "__arkcase.network-policy.egress.ports" (dict "name" $name "ports" $target.ports) | fromYamlArray) -}}
+    {{- $result = dict "comment" "IP ranges" "to" $to "ports" $ports -}}
   {{- else -}}
+    {{- if (hasKey $target "except") -}}
+      {{- fail (printf "The egress target global.networkPolicy.egress.%s declares ranges to leave out (except), but no IP ranges (cidrs)" $name) -}}
+    {{- end -}}
     {{- $to := dict -}}
     {{- if (hasKey $target "namespace") -}}
       {{- if (kindIs "string" $target.namespace) -}}
@@ -446,38 +560,8 @@ Parameter: a dict with three keys:
       {{- /* All the pods in the release's namespace */ -}}
       {{- $to = set $to "podSelector" dict -}}
     {{- end -}}
-
-    {{- if or (not (kindIs "slice" $target.ports)) (empty $target.ports) -}}
-      {{- fail (printf "The egress target global.networkPolicy.egress.%s must declare its ports as a non-empty list" $name) -}}
-    {{- end -}}
-    {{- $ports := list -}}
-    {{- range $p := $target.ports -}}
-      {{- if not (kindIs "map" $p) -}}
-        {{- $p = dict "port" $p -}}
-      {{- end -}}
-      {{- $unknown := (omit $p "port" "protocol" "endPort" | keys | sortAlpha) -}}
-      {{- if $unknown -}}
-        {{- fail (printf "The ports for egress target global.networkPolicy.egress.%s have unknown keys: %s" $name (join ", " $unknown)) -}}
-      {{- end -}}
-      {{- $port := ($p.port | toString) -}}
-      {{- $np := dict "protocol" ($p.protocol | default "TCP" | upper) -}}
-      {{- if (regexMatch "^[1-9][0-9]*$" $port) -}}
-        {{- $np = set $np "port" (atoi $port) -}}
-      {{- else if (regexMatch "^[a-z0-9]([a-z0-9-]*[a-z0-9])?$" $port) -}}
-        {{- $np = set $np "port" $port -}}
-      {{- else -}}
-        {{- fail (printf "The ports for egress target global.networkPolicy.egress.%s must be numbers or names (%s)" $name $port) -}}
-      {{- end -}}
-      {{- if (hasKey $p "endPort") -}}
-        {{- $endPort := ($p.endPort | toString) -}}
-        {{- if or (not (kindIs "int" $np.port)) (not (regexMatch "^[1-9][0-9]*$" $endPort)) (lt (atoi $endPort) $np.port) -}}
-          {{- fail (printf "The ports for egress target global.networkPolicy.egress.%s may only declare an endPort for a numeric port, and no lower than it (%s-%s)" $name $port $endPort) -}}
-        {{- end -}}
-        {{- $np = set $np "endPort" (atoi $endPort) -}}
-      {{- end -}}
-      {{- $ports = append $ports $np -}}
-    {{- end -}}
-    {{- $result = dict "comment" "Declared explicitly" "to" $to "ports" ($ports | uniq) -}}
+    {{- $ports := (include "__arkcase.network-policy.egress.ports" (dict "name" $name "ports" $target.ports) | fromYamlArray) -}}
+    {{- $result = dict "comment" "Declared explicitly" "to" (list $to) "ports" $ports -}}
   {{- end -}}
   {{- $result | toYaml -}}
 {{- end -}}
@@ -532,7 +616,7 @@ spec:
   policyTypes: [ "Egress" ]
   egress:
     # global.networkPolicy.egress.{{ $name }}: {{ $destination.comment }}
-    - to: {{- list $destination.to | toYaml | nindent 8 }}
+    - to: {{- $destination.to | toYaml | nindent 8 }}
       ports: {{- $destination.ports | toYaml | nindent 8 }}
     {{- end }}
   {{- end }}
