@@ -187,9 +187,6 @@ global:
           - secret:
               namespace: "arkcase-system"
               name: "partner-networks"
-        # Optional: ranges to leave out, each strictly within one of the above
-        except:
-          - "52.217.10.0/24"
         ports: [ 443 ]
         from: "vsdb/milvus"
 ```
@@ -237,7 +234,9 @@ resource "kubernetes_config_map_v1" "aws_ip_ranges" {
 
 If S3 is reached through an interface VPC endpoint with private DNS instead, use the endpoint's addresses (or its subnets).
 
-***NOTE**: private ranges that overlap the subnets the pods live in (on EKS with the VPC CNI, pods get their addresses from the VPC's subnets) also open access to the pods in other namespaces with those addresses.*
+There's no way to leave addresses out of a target's ranges (ranges within others are simply redundant): declare (or maintain, in the ConfigMaps or Secrets) only the ranges to be reached, as finely grained as needed.
+
+***NOTE**: private ranges that overlap the subnets the pods live in (on EKS with the VPC CNI, pods get their addresses from the VPC's subnets) also open access to the pods in other namespaces with those addresses. Declare the subnets the destinations live in (i.e. an RDS subnet group's), rather than broader ranges.*
 
 ### <a name="egress-from"></a>Which Pods Get Access
 
