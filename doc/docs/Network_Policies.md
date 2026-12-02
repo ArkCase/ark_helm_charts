@@ -178,7 +178,11 @@ global:
               namespace: "arkcase-system"   # Required
               name: "aws-ip-ranges"         # Required
               # Optional: the keys to read (all of them, by default)
-              keys: [ "s3" ]
+              keys:
+                # A key
+                - "s3"
+                # The keys matching a regular expression, if any (/regex/i ignores case)
+                - "/^s3-/"
           - secret:
               namespace: "arkcase-system"
               name: "partner-networks"
@@ -186,7 +190,9 @@ global:
         from: "vsdb/milvus"
 ```
 
-Each key read from a ConfigMap or Secret holds CIDRs (or single addresses) separated by whitespace or commas, with optional comments from `#` to the end of the line:
+Key patterns are regular expressions (in [Go's syntax](https://pkg.go.dev/regexp/syntax)) between slashes, optionally followed by `i` to ignore case. They match any part of a key's name, so anchor them with `^` and `$` to match it whole (i.e. `/^s3-/` matches `s3-us-east-1`, but not `legacy-s3-backup`). A pattern may match any number of keys, even none, and each key is read once, however many times it's named or matched.
+
+Each key holds CIDRs (or single addresses) separated by whitespace (including line breaks) or commas, with optional comments from `#` to the end of the line:
 
 ```yaml
 apiVersion: v1
@@ -201,7 +207,7 @@ data:
     3.5.0.0/19
 ```
 
-They're looked up when the chart is deployed (so `helm install` or `helm upgrade` picks up their current contents), and the deployment fails if a ConfigMap or Secret, or a key, doesn't exist, if a key holds no CIDRs, or if any of them is invalid. The account that deploys the chart must be allowed to read them. Offline renders (i.e. `helm template`) can't look them up, so they leave the target's policy out.
+They're looked up when the chart is deployed (so `helm install` or `helm upgrade` picks up their current contents), and the deployment fails if a ConfigMap or Secret doesn't exist, if any of the CIDRs it holds is invalid, or if a key pattern isn't a valid regular expression. Keys that don't exist (whether named, or not matched by a pattern), or that hold no CIDRs, add nothing: only valid CIDRs affect the policy. A target left without any ranges gets no policy, so it opens nothing (it never opens everything). The account that deploys the chart must be allowed to read them. Offline renders (i.e. `helm template`) can't look them up, so they leave the target's policy out.
 
 For instance, the S3 ranges for a region are published by AWS:
 
