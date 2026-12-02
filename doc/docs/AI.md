@@ -65,6 +65,8 @@ _*NOTE: The secret for LLM connectivity MUST exist, or deployment will fail*_
 
 _*NOTE: If Ollama runs in the same cluster (i.e. in another namespace), the deployment's [network policies](Network_Policies.md) must be told to allow ArkCase to reach it, by declaring it as an [egress target](Network_Policies.md#egress-service).*_
 
+_*NOTE: Milvus keeps its data in the content store. If that's provided externally (i.e. AWS S3), the deployment's [network policies](Network_Policies.md) must be told to allow Milvus to reach it, by declaring its addresses as an [IP range target](Network_Policies.md#egress-cidrs) with `from: "vsdb/milvus"`.*_
+
 ## <a name="special-considerations"></a>Special Considerations
 
 ### TBD ...
