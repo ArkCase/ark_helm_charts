@@ -63,6 +63,8 @@ default:
     # haproxy-ingress.github.io/timeout-server: "50s"
     # Maximum inactivity time on the backend side for half-closed connections - FIN_WAIT state
     # haproxy-ingress.github.io/timeout-server-fin: "50s"
+    traefik.ingress.kubernetes.io/service.serversscheme: >
+      {{- $.url.scheme | lower -}}
 
 ai5:
   # We don't need this, b/c cert-manager
@@ -72,6 +74,8 @@ ai5:
   annotations:
     # This is a quirk of our implementation ...
     external-dns.alpha.kubernetes.io/hostname: >
+      {{- (hasSuffix ".com" $.url.hostname) | ternary (printf "%s.net" ($.url.hostname | trimSuffix ".com")) $.url.hostname -}}
+    external-dns.kubernetes.io/hostname: >
       {{- (hasSuffix ".com" $.url.hostname) | ternary (printf "%s.net" ($.url.hostname | trimSuffix ".com")) $.url.hostname -}}
     cert-manager.io/common-name: >
       {{- $.url.hostname -}}
@@ -84,6 +88,8 @@ ai5:
     nginx.ingress.kubernetes.io/proxy-connect-timeout: "30"
     nginx.ingress.kubernetes.io/auth-keepalive-timeout: "300"
     nginx.ingress.kubernetes.io/proxy-body-size: "0"
+    traefik.ingress.kubernetes.io/service.serversscheme: >
+      {{- $.url.scheme | lower -}}
 
 aws:
   className: "alb"
