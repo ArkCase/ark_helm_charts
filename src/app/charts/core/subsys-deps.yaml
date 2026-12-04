@@ -63,6 +63,9 @@ settings:
       username: PORTAL_ADMIN_USERNAME
       password: PORTAL_ADMIN_PASSWORD
       url: PORTAL_ADMIN_URL
+    # APP-1951: proves an X-ARKCASE-EXTERNAL-USER header came from the portal (or a front proxy), not a client
+    preauth:
+      sharedSecret: ARKCASE_PREAUTH_SHARED_SECRET
 
   app:
     main:
