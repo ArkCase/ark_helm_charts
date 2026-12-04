@@ -20,6 +20,8 @@ spring:
       password: "${PORTAL_ADMIN_PASSWORD}"
       headers:
         X-ARKCASE-EXTERNAL-USER: *username
+        # APP-1951: core only accepts X-ARKCASE-EXTERNAL-USER together with this shared secret
+        X-ARKCASE-PREAUTH-SECRET: "${ARKCASE_PREAUTH_SHARED_SECRET:}"
       fail-fast: true
       retry:
         max-attempts: 20
