@@ -311,4 +311,5 @@ spec:
 
   {{- include "arkcase.persistence.declareResources" (dict "ctx" $ "volume" "logs") | nindent 0 }}
 
+  {{- include "arkcase.pdb" (dict "ctx" $ "replicas" $replicas) }}
 {{- end -}}
