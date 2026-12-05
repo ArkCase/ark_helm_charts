@@ -1,8 +1,12 @@
 {{- /*
-Parse a link of the form (secret|configMap)://name[@namespace]#key. If the namespace is given
-and isn't the release's own, the resource gets cloned into the release's namespace (pods can't
-mount secrets or configMaps from other namespaces), so the link's name is that of the clone,
-and "source" describes the original resource.
+Parse a link of either of these forms (the scheme is case-insensitive):
+
+  (secret|configMap)://name[@namespace]#key
+  (secret|configMap)://[namespace/]name(#|/)key
+
+If the namespace is given and isn't the release's own, the resource gets cloned into the
+release's namespace (pods can't mount secrets or configMaps from other namespaces), so the
+link's name is that of the clone, and "source" describes the original resource.
 
 Parameter: a dict with two keys:
              - ctx = the root context (either "." or "$")
@@ -11,22 +15,38 @@ Parameter: a dict with two keys:
 {{- define "__arkcase.trusts.parse-link" -}}
   {{- $ctx := $.ctx -}}
   {{- $value := ($.value | toString) -}}
-  {{- $link := (include "arkcase.tools.parseUrl" $value | fromYaml) -}}
+
+  {{- $type := "" -}}
+  {{- $name := "" -}}
+  {{- $namespace := "" -}}
+  {{- $key := "" -}}
+
+  {{- $alt := "^(?i)(configmap|secret):/(/([^/#@]+))?/([^/#@]+)[#/]([^/#]+)$" -}}
+  {{- if (regexMatch $alt $value) -}}
+    {{- $type = (regexReplaceAll $alt $value "${1}" | lower) -}}
+    {{- $namespace = (regexReplaceAll $alt $value "${3}") -}}
+    {{- $name = (regexReplaceAll $alt $value "${4}") -}}
+    {{- $key = (regexReplaceAll $alt $value "${5}") -}}
+  {{- else -}}
+    {{- $link := (include "arkcase.tools.parseUrl" $value | fromYaml) -}}
+    {{- $type = ($link.scheme | lower) -}}
+    {{- if has $type (list "secret" "configmap") -}}
+      {{- /* The URL parser would see name@namespace as userinfo@host, so split it ourselves */ -}}
+      {{- $resource := (splitn "@" 2 (regexReplaceAll "^[^:/?#]+://([^/?#]*).*$" $value "${1}")) -}}
+      {{- $name = $resource._0 -}}
+      {{- $namespace = ($resource._1 | default "") -}}
+      {{- $key = $link.fragment -}}
+    {{- end -}}
+  {{- end -}}
 
   {{- $result := dict -}}
-  {{- $type := ($link.scheme | lower) -}}
   {{- if has $type (list "secret" "configmap") -}}
     {{- $type = ((eq "secret" $type) | ternary $type "configMap") -}}
 
-    {{- /* The URL parser would see name@namespace as userinfo@host, so split it ourselves */ -}}
-    {{- $resource := (splitn "@" 2 (regexReplaceAll "^[^:/?#]+://([^/?#]*).*$" $value "${1}")) -}}
-    {{- $name := $resource._0 -}}
-    {{- $namespace := ($resource._1 | default "") -}}
     {{- if not (include "arkcase.tools.checkHostname" $name) -}}
       {{- fail (printf "The resource name [%s] is not valid (from [%s])" $name $value) -}}
     {{- end -}}
 
-    {{- $key := $link.fragment -}}
     {{- if not (regexMatch "^[-._a-zA-Z0-9]+$" $key) -}}
       {{- fail (printf "The target key [%s] is not a valid key for a %s resource (from [%s])" $key $type $value) -}}
     {{- end -}}
@@ -77,7 +97,7 @@ Parameter: a dict with two keys:
       {{- if and (contains "-----BEGIN CERTIFICATE-----" .) (contains "-----END CERTIFICATE-----" .) -}}
         {{- $value = . -}}
         {{- $type = "pem" -}}
-      {{- else if (regexMatch "^([^:/?#]+)://([^/?#]*)([^?#]*)([?]([^#]*))?(#(.*))?$" .) -}}
+      {{- else if or (regexMatch "^(?i)(configmap|secret):/" .) (regexMatch "^([^:/?#]+)://([^/?#]*)([^?#]*)([?]([^#]*))?(#(.*))?$" .) -}}
         {{- $value = . -}}
         {{- $type = "url" -}}
         {{- $newLink := (include "__arkcase.trusts.parse-link" (dict "ctx" $ "value" $value) | fromYaml) -}}

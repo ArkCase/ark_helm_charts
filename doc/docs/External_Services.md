@@ -488,6 +488,11 @@ global:
     # configMap://configMapName@namespace#key or secret://secretName@namespace#key.
     # See below for how resources in other namespaces are handled.
     - configMap://ca-trusts-cm@cert-manager#ca-trusts.pem
+
+    # Alternatively, either form may be written as (configMap|secret)://[namespace/]name/key
+    # (the key may also follow a #, as above, and the scheme is case-insensitive).
+    - configMap://cert-manager/ca-trusts-cm/ca-trusts.pem
+    - secret://ca-trusts-secret/ca.crt
 ```
 
 You can add any number of certificates or pointers/URLs to certificates here. Only CA certificates (`basicConstraints.CA=TRUE`) will be added to the trust stores.
