@@ -483,6 +483,18 @@ global:
     # the given key in the secret contains a PEM certificate chain that is
     # to be added into the pod's trusts, just like the PEM example, above.
     - secret://ca-trusts-secret#ca.crt
+
+    # Either form may name the namespace the resource lives in, as
+    # configMap://configMapName@namespace#key or secret://secretName@namespace#key.
+    # See below for how resources in other namespaces are handled.
+    - configMap://ca-trusts-cm@cert-manager#ca-trusts.pem
+
+    # Alternatively, either form may be written as (configMap|secret)://[namespace/]name/key
+    # (the key may also follow a #, as above, and the scheme is case-insensitive).
+    - configMap://cert-manager/ca-trusts-cm/ca-trusts.pem
+    - secret://ca-trusts-secret/ca.crt
 ```
 
 You can add any number of certificates or pointers/URLs to certificates here. Only CA certificates (`basicConstraints.CA=TRUE`) will be added to the trust stores.
+
+A `configMap://` or `secret://` trust without a namespace, or whose namespace is the release's own, is mounted directly from that resource. Pods can't mount configMaps or secrets from other namespaces, so for any other namespace the resource is cloned into the release's namespace during the install or upgrade (as `${releaseName}-trust-copy-${hash}`, the hash being of `resourceName@namespace`), and the pods mount the clone. The clone holds only the keys the trusts reference (a cloned secret is always `Opaque`). The install or upgrade fails if the original doesn't exist. When rendering offline (i.e. `helm template`), the original can't be read, so the clone is rendered without data.

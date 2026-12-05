@@ -102,11 +102,11 @@ spec:
             {{- include "arkcase.fips.legacy-env" $ | nindent 12 }}
             - name: DATA_DIR
               value: *dataDir
-            - name: JOBS_DIR
+            - name: ETL_SERVER_JOBS_DIR
               value: "$(DATA_DIR)"
-            - name: LOCK_MODE
+            - name: ETL_SERVER_LOCK_MODE
               value: "single"
-            - name: TLS_CLIENT_CA
+            - name: ETL_SERVER_TLS_CLIENT_CA
               value: "$(SSL_DIR)/ca-chain.pem"
             # TODO: instead of "core-main" we should use one of the subsystem macros to fill in the subsystem name
             - name: TLS_CLIENT_SUB

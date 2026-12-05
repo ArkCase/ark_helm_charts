@@ -1,20 +1,54 @@
+{{- /*
+Parse a link of either of these forms (the scheme is case-insensitive):
+
+  (secret|configMap)://name[@namespace]#key
+  (secret|configMap)://[namespace/]name(#|/)key
+
+If the namespace is given and isn't the release's own, the resource gets cloned into the
+release's namespace (pods can't mount secrets or configMaps from other namespaces), so the
+link's name is that of the clone, and "source" describes the original resource.
+
+Parameter: a dict with two keys:
+             - ctx = the root context (either "." or "$")
+             - value = the link to parse
+*/ -}}
 {{- define "__arkcase.trusts.parse-link" -}}
-  {{- $link := (. | toString) -}}
-  {{- $link = (include "arkcase.tools.parseUrl" $link | fromYaml) -}}
+  {{- $ctx := $.ctx -}}
+  {{- $value := ($.value | toString) -}}
+
+  {{- $type := "" -}}
+  {{- $name := "" -}}
+  {{- $namespace := "" -}}
+  {{- $key := "" -}}
+
+  {{- $alt := "^(?i)(configmap|secret):/(/([^/#@]+))?/([^/#@]+)[#/]([^/#]+)$" -}}
+  {{- if (regexMatch $alt $value) -}}
+    {{- $type = (regexReplaceAll $alt $value "${1}" | lower) -}}
+    {{- $namespace = (regexReplaceAll $alt $value "${3}") -}}
+    {{- $name = (regexReplaceAll $alt $value "${4}") -}}
+    {{- $key = (regexReplaceAll $alt $value "${5}") -}}
+  {{- else -}}
+    {{- $link := (include "arkcase.tools.parseUrl" $value | fromYaml) -}}
+    {{- $type = ($link.scheme | lower) -}}
+    {{- if has $type (list "secret" "configmap") -}}
+      {{- /* The URL parser would see name@namespace as userinfo@host, so split it ourselves */ -}}
+      {{- $resource := (splitn "@" 2 (regexReplaceAll "^[^:/?#]+://([^/?#]*).*$" $value "${1}")) -}}
+      {{- $name = $resource._0 -}}
+      {{- $namespace = ($resource._1 | default "") -}}
+      {{- $key = $link.fragment -}}
+    {{- end -}}
+  {{- end -}}
 
   {{- $result := dict -}}
-  {{- $type := ($link.scheme | lower) -}}
   {{- if has $type (list "secret" "configmap") -}}
     {{- $type = ((eq "secret" $type) | ternary $type "configMap") -}}
 
-    {{- $name := $link.host -}}
     {{- if not (include "arkcase.tools.checkHostname" $name) -}}
-      {{- fail (printf "The resource name [%s] is not valid (from [%s])" $name .) -}}
+      {{- fail (printf "The resource name [%s] is not valid (from [%s])" $name $value) -}}
     {{- end -}}
 
-    {{- $key := $link.fragment -}}
     {{- if not (regexMatch "^[-._a-zA-Z0-9]+$" $key) -}}
-      {{- fail (printf "The target key [%s] is not a valid key for a %s resource (from [%s])" $key $type .) -}}
+      {{- fail (printf "The target key [%s] is not a valid key for a %s resource (from [%s])" $key $type $value) -}}
     {{- end -}}
 
     {{-
@@ -23,6 +57,13 @@
         "name" $name
         "key" $key
     -}}
+
+    {{- if and $namespace (ne $namespace $ctx.Release.Namespace) -}}
+      {{- /* Hash the spec to avoid name collisions (SHA-256: SHA-1 isn't available in FIPS-only mode) */ -}}
+      {{- $hash := (printf "%s@%s" $name $namespace | sha256sum | trunc 8) -}}
+      {{- $result = set $result "name" (printf "%s-trust-copy-%s" $ctx.Release.Name $hash) -}}
+      {{- $result = set $result "source" (dict "name" $name "namespace" $namespace) -}}
+    {{- end -}}
   {{- end -}}
   {{- $result | toYaml -}}
 {{- end -}}
@@ -44,6 +85,7 @@
 
   {{- $certs := list -}}
   {{- $links := dict "secret" dict "configMap" dict -}}
+  {{- $copies := dict "secret" dict "configMap" dict -}}
 
   {{- $dupes := dict -}}
   {{- $current := 0 -}}
@@ -58,13 +100,16 @@
       {{- else if (regexMatch "^([^:/?#]+)://([^/?#]*)([^?#]*)([?]([^#]*))?(#(.*))?$" .) -}}
         {{- $value = . -}}
         {{- $type = "url" -}}
-        {{- $newLink := (include "__arkcase.trusts.parse-link" $value | fromYaml) -}}
+        {{- $newLink := (include "__arkcase.trusts.parse-link" (dict "ctx" $ "value" $value) | fromYaml) -}}
         {{- if $newLink -}}
           {{- $typeDict := (get $links $newLink.type | default dict) -}}
           {{- $keys := (get $typeDict $newLink.name | default list) -}}
           {{- $keys = (append $keys $newLink.key | sortAlpha | uniq) -}}
           {{- $typeDict = set $typeDict $newLink.name $keys -}}
           {{- $links = set $links $newLink.type $typeDict -}}
+          {{- if $newLink.source -}}
+            {{- $_ := set (get $copies $newLink.type) $newLink.name $newLink.source -}}
+          {{- end -}}
           {{- continue -}}
         {{- end -}}
       {{- else if (regexMatch "^(([^@:/]+)@)?(([^@:/]+):([^@:/]+))(/.*)?$" .) -}}
@@ -86,7 +131,7 @@
     {{- end -}}
   {{- end -}}
 
-  {{- dict "certs" $certs "links" $links | toYaml -}}
+  {{- dict "certs" $certs "links" $links "copies" $copies | toYaml -}}
 {{- end -}}
 
 {{- define "arkcase.trusts" -}}
@@ -205,6 +250,68 @@ stringData:
   {{ $name }}: |- {{- .value | nindent 4 }}
       {{- else }}
   {{ $name }}: {{ .value | quote }}
+      {{- end }}
+    {{- end }}
+  {{- end }}
+{{- end -}}
+
+{{- /*
+Render the clones of the secrets and configMaps that trusts link to in other namespaces, since
+pods can't mount those directly. Links to the same resource share a single clone, which holds
+only the keys they reference (so cloned secrets are Opaque). Online, a missing original is an
+error. Offline (i.e. helm template), lookups come back empty, so the clones are rendered
+without data.
+*/ -}}
+{{- define "arkcase.trusts.copies" -}}
+  {{- if not (include "arkcase.isRootContext" $) -}}
+    {{- fail "The parameter given must be the root context (. or $)" -}}
+  {{- end -}}
+  {{- $trusts := (include "arkcase.trusts" $ | fromYaml) -}}
+  {{- range $type := (keys $trusts.copies | sortAlpha) }}
+    {{- $kind := ((eq "secret" $type) | ternary "Secret" "ConfigMap") }}
+    {{- $items := (get $trusts.copies $type) }}
+    {{- range $copy := (keys $items | sortAlpha) }}
+      {{- $src := (get $items $copy) }}
+      {{- $obj := (lookup "v1" $kind $src.namespace $src.name) }}
+      {{- /* Online, listing a namespace's objects returns a list (even an empty one); offline, nothing */ -}}
+      {{- if and (not $obj) (lookup "v1" "Service" $.Release.Namespace "") }}
+        {{- fail (printf "The %s %s/%s, linked to from global.trusts, doesn't exist" $kind $src.namespace $src.name) }}
+      {{- end }}
+---
+# Clone of {{ $kind }} {{ $src.namespace }}/{{ $src.name }}
+      {{- if not $obj }}
+# (rendered offline: the original couldn't be read, so this clone holds no data)
+      {{- end }}
+apiVersion: v1
+kind: {{ $kind }}
+metadata:
+  name: {{ $copy | quote }}
+  namespace: {{ $.Release.Namespace | quote }}
+  labels: {{- include "arkcase.labels" $ | nindent 4 }}
+    {{- with ($.Values.labels).common }}
+      {{- toYaml . | nindent 4 }}
+    {{- end }}
+  annotations:
+    {{- with ($.Values.annotations).common }}
+      {{- toYaml . | nindent 4 }}
+    {{- end }}
+      {{- $data := dict }}
+      {{- $binaryData := dict }}
+      {{- range $key := (get (get $trusts.links $type) $copy) }}
+        {{- if (hasKey ($obj.data | default dict) $key) }}
+          {{- $data = set $data $key (get $obj.data $key) }}
+        {{- else if (hasKey ($obj.binaryData | default dict) $key) }}
+          {{- $binaryData = set $binaryData $key (get $obj.binaryData $key) }}
+        {{- end }}
+      {{- end }}
+      {{- if (eq "Secret" $kind) }}
+type: Opaque
+      {{- end }}
+      {{- with $data }}
+data: {{- toYaml . | nindent 2 }}
+      {{- end }}
+      {{- with $binaryData }}
+binaryData: {{- toYaml . | nindent 2 }}
       {{- end }}
     {{- end }}
   {{- end }}
