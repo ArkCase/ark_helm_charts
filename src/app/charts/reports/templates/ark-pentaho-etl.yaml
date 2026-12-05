@@ -103,13 +103,13 @@ spec:
             {{- include "arkcase.pentaho.extraDataSources.env" $ | nindent 12 }}
             - name: DATA_DIR
               value: *dataDir
-            - name: JOBS_DIR
+            - name: ETL_SERVER_JOBS_DIR
               value: "$(DATA_DIR)"
-            - name: LOCK_MODE
+            - name: ETL_SERVER_LOCK_MODE
               value: "single"
-            - name: TLS_CLIENT_CA
+            - name: ETL_SERVER_TLS_CLIENT_CA
               value: "$(SSL_DIR)/ca-chain.pem"
-            - name: TLS_CLIENT_SUB
+            - name: ETL_SERVER_TLS_CLIENT_SUB
               value: {{ printf "(?i)^cn=%s-core-(0|[1-9][0-9]*)[.]core(-dns)?[.]%s[.]svc[.]" $.Release.Name $.Release.Namespace }}
             - name: PENTAHO_SERVICE
               value: {{ $pentahoService | quote }}
