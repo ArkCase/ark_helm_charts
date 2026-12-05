@@ -253,6 +253,7 @@ stringData:
       {{- end }}
     {{- end }}
   {{- end }}
+{{ include "arkcase.trusts.copies" $ }}
 {{- end -}}
 
 {{- /*
