@@ -237,7 +237,8 @@ stringData:
 
 {{- /*
 Render the clones of the secrets and configMaps that trusts link to in other namespaces, since
-pods can't mount those directly. Links to the same resource share a single clone. Online, a
+pods can't mount those directly. Links to the same resource share a single clone, which holds
+only the keys they reference (so cloned secrets are Opaque). Online, a
 missing original is an error. Offline (i.e. helm template), lookups come back empty, so the
 clones are rendered without data.
 */ -}}
@@ -273,13 +274,22 @@ metadata:
     {{- with ($.Values.annotations).common }}
       {{- toYaml . | nindent 4 }}
     {{- end }}
-      {{- with $obj.type }}
-type: {{ . | quote }}
+      {{- $data := dict }}
+      {{- $binaryData := dict }}
+      {{- range $key := (get (get $trusts.links $type) $copy) }}
+        {{- if (hasKey ($obj.data | default dict) $key) }}
+          {{- $data = set $data $key (get $obj.data $key) }}
+        {{- else if (hasKey ($obj.binaryData | default dict) $key) }}
+          {{- $binaryData = set $binaryData $key (get $obj.binaryData $key) }}
+        {{- end }}
       {{- end }}
-      {{- with $obj.data }}
+      {{- if (eq "Secret" $kind) }}
+type: Opaque
+      {{- end }}
+      {{- with $data }}
 data: {{- toYaml . | nindent 2 }}
       {{- end }}
-      {{- with $obj.binaryData }}
+      {{- with $binaryData }}
 binaryData: {{- toYaml . | nindent 2 }}
       {{- end }}
     {{- end }}
