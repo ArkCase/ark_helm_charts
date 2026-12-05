@@ -108,7 +108,7 @@ Parameter: a dict with two keys:
           {{- $typeDict = set $typeDict $newLink.name $keys -}}
           {{- $links = set $links $newLink.type $typeDict -}}
           {{- if $newLink.source -}}
-            {{- $copies = set (get $copies $newLink.type) $newLink.name $newLink.source | set $copies $newLink.type -}}
+            {{- $_ := set (get $copies $newLink.type) $newLink.name $newLink.source -}}
           {{- end -}}
           {{- continue -}}
         {{- end -}}
@@ -258,9 +258,9 @@ stringData:
 {{- /*
 Render the clones of the secrets and configMaps that trusts link to in other namespaces, since
 pods can't mount those directly. Links to the same resource share a single clone, which holds
-only the keys they reference (so cloned secrets are Opaque). Online, a
-missing original is an error. Offline (i.e. helm template), lookups come back empty, so the
-clones are rendered without data.
+only the keys they reference (so cloned secrets are Opaque). Online, a missing original is an
+error. Offline (i.e. helm template), lookups come back empty, so the clones are rendered
+without data.
 */ -}}
 {{- define "arkcase.trusts.copies" -}}
   {{- if not (include "arkcase.isRootContext" $) -}}
@@ -273,7 +273,8 @@ clones are rendered without data.
     {{- range $copy := (keys $items | sortAlpha) }}
       {{- $src := (get $items $copy) }}
       {{- $obj := (lookup "v1" $kind $src.namespace $src.name) }}
-      {{- if and (not $obj) (include "__arkcase.network-policy.online" $) }}
+      {{- /* Online, listing a namespace's objects returns a list (even an empty one); offline, nothing */ -}}
+      {{- if and (not $obj) (lookup "v1" "Service" $.Release.Namespace "") }}
         {{- fail (printf "The %s %s/%s, linked to from global.trusts, doesn't exist" $kind $src.namespace $src.name) }}
       {{- end }}
 ---

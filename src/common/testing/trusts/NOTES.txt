@@ -1,7 +1,7 @@
 ---------------------------------------------------
 NAME: [{{- include "arkcase.trusts.secret-name" $ -}}]
 ---------------------------------------------------
-{{- include "arkcase.trusts.certs" $ | nindent 0 }}
+{{- include "arkcase.trusts" $ | nindent 0 }}
 ---------------------------------------------------
 {{- include "arkcase.trusts.mount" $ | nindent 0 }}
 ---------------------------------------------------
