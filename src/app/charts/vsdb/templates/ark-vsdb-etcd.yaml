@@ -160,5 +160,6 @@ spec:
     {{- include "arkcase.persistence.volumeClaimTemplate" (dict "ctx" $ "name" "data") | nindent 4 }}
 
   {{- include "arkcase.persistence.declareResources" (dict "ctx" $ "volume" "data") | nindent 0 }}
+  {{- include "arkcase.pdb" (dict "ctx" $ "replicas" $replicas "quorum" true) }}
 
 {{- end -}}

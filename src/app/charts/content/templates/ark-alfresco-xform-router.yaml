@@ -85,4 +85,5 @@ spec:
       {{- end }}
       volumes:
         {{- include "arkcase.acme.volume" $ | nindent 8 }}
+  {{- include "arkcase.pdb" (dict "ctx" $ "replicas" ($.Values.replicaCount | default 1)) }}
 {{- end }}

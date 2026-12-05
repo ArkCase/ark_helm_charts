@@ -118,4 +118,5 @@ spec:
             sizeLimit: {{ ((.Values.persistence).volumeSize).temp | default "2Gi" }}
         {{- include "arkcase.acme.volume" $ | nindent 8 }}
         {{- include "arkcase.file-resource.volumes" $ | nindent 8 }}
+  {{- include "arkcase.pdb" (dict "ctx" $ "replicas" $replicas) }}
 {{- end }}

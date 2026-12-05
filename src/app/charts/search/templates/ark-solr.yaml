@@ -166,4 +166,6 @@ spec:
     {{- include "arkcase.persistence.volumeClaimTemplate" (dict "ctx" $ "name" "data") | nindent 4 }}
 
   {{- include "arkcase.persistence.declareResources" (dict "ctx" $ "volume" "data") | nindent 0 }}
+  {{- /* Keep a majority of the nodes up, except with only 2: there's no majority to keep, and it would block drains */ -}}
+  {{- include "arkcase.pdb" (dict "ctx" $ "replicas" $replicas "quorum" true "budget" ((eq $replicas 2) | ternary (dict "maxUnavailable" 1) dict)) }}
 {{- end }}
