@@ -39,7 +39,9 @@ Parameter: a dict with two keys:
     -}}
 
     {{- if and $namespace (ne $namespace $ctx.Release.Namespace) -}}
-      {{- $result = set $result "name" (printf "%s-ssl-trust-%s.%s" $ctx.Release.Name $namespace $name) -}}
+      {{- /* Hash the spec to avoid name collisions (SHA-256: SHA-1 isn't available in FIPS-only mode) */ -}}
+      {{- $hash := (printf "%s@%s" $name $namespace | sha256sum | trunc 8) -}}
+      {{- $result = set $result "name" (printf "%s-trust-copy-%s" $ctx.Release.Name $hash) -}}
       {{- $result = set $result "source" (dict "name" $name "namespace" $namespace) -}}
     {{- end -}}
   {{- end -}}
@@ -235,8 +237,9 @@ stringData:
 
 {{- /*
 Render the clones of the secrets and configMaps that trusts link to in other namespaces, since
-pods can't mount those directly. Offline (i.e. helm template), lookups come back empty and no
-clones are rendered; online, a missing original is an error.
+pods can't mount those directly. Links to the same resource share a single clone. Online, a
+missing original is an error. Offline (i.e. helm template), lookups come back empty, so the
+clones are rendered without data.
 */ -}}
 {{- define "arkcase.trusts.copies" -}}
   {{- if not (include "arkcase.isRootContext" $) -}}
@@ -249,13 +252,14 @@ clones are rendered; online, a missing original is an error.
     {{- range $copy := (keys $items | sortAlpha) }}
       {{- $src := (get $items $copy) }}
       {{- $obj := (lookup "v1" $kind $src.namespace $src.name) }}
-      {{- if not $obj }}
-        {{- if (include "__arkcase.network-policy.online" $) }}
-          {{- fail (printf "The %s %s/%s, linked to from global.trusts, doesn't exist" $kind $src.namespace $src.name) }}
-        {{- end }}
-        {{- continue }}
+      {{- if and (not $obj) (include "__arkcase.network-policy.online" $) }}
+        {{- fail (printf "The %s %s/%s, linked to from global.trusts, doesn't exist" $kind $src.namespace $src.name) }}
       {{- end }}
 ---
+# Clone of {{ $kind }} {{ $src.namespace }}/{{ $src.name }}
+      {{- if not $obj }}
+# (rendered offline: the original couldn't be read, so this clone holds no data)
+      {{- end }}
 apiVersion: v1
 kind: {{ $kind }}
 metadata:
