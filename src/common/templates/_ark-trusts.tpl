@@ -97,7 +97,7 @@ Parameter: a dict with two keys:
       {{- if and (contains "-----BEGIN CERTIFICATE-----" .) (contains "-----END CERTIFICATE-----" .) -}}
         {{- $value = . -}}
         {{- $type = "pem" -}}
-      {{- else if or (regexMatch "^(?i)(configmap|secret):/" .) (regexMatch "^([^:/?#]+)://([^/?#]*)([^?#]*)([?]([^#]*))?(#(.*))?$" .) -}}
+      {{- else if (regexMatch "^([^:/?#]+)://([^/?#]*)([^?#]*)([?]([^#]*))?(#(.*))?$" .) -}}
         {{- $value = . -}}
         {{- $type = "url" -}}
         {{- $newLink := (include "__arkcase.trusts.parse-link" (dict "ctx" $ "value" $value) | fromYaml) -}}
