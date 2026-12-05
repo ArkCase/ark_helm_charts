@@ -104,4 +104,5 @@ spec:
       {{- with (include "arkcase.values" (dict "ctx" $ "base" "tolerations") | fromYaml) }}
       tolerations: {{- toYaml .value | nindent 8 }}
       {{- end }}
+  {{- include "arkcase.pdb" (dict "ctx" $ "replicas" ($.Values.replicaCount | default 1)) }}
 {{- end }}
