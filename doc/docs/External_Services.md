@@ -492,9 +492,4 @@ global:
 
 You can add any number of certificates or pointers/URLs to certificates here. Only CA certificates (`basicConstraints.CA=TRUE`) will be added to the trust stores.
 
-A `configMap://` or `secret://` trust without a namespace, or whose namespace is the release's own, is mounted directly from that resource. Pods can't mount configMaps or secrets from other namespaces, so for a trust whose namespace is a different one, the chart reads the resource during the install or upgrade and deploys a copy of it in the release's namespace, named `${releaseName}-ssl-trust-${namespace}.${resourceName}`. Some things to keep in mind:
-
-- The copy holds only the keys that the trusts reference (and that the original has), never the rest of the resource. A copied secret is always of type `Opaque`.
-- The copy is refreshed only by the next `helm install` or `helm upgrade`, not when the original changes.
-- Helm (i.e. the account deploying the release) must be allowed to read that configMap or secret in its namespace.
-- If the original doesn't exist, the install or upgrade fails. When rendering offline (i.e. `helm template`), the resource can't be read, so no copy is rendered.
+A `configMap://` or `secret://` trust without a namespace, or whose namespace is the release's own, is mounted directly from that resource. Pods can't mount configMaps or secrets from other namespaces, so for any other namespace the resource is cloned into the release's namespace during the install or upgrade (as `${releaseName}-ssl-trust-${namespace}.${resourceName}`), and the pods mount the clone. The install or upgrade fails if the original doesn't exist.
