@@ -137,3 +137,144 @@
 
   {{- merge $result (pick $cloud "className" "labels" "annotations" "providesCertificate") | toYaml -}}
 {{- end -}}
+
+{{- /*
+Render the Ingress rules (a list), so they may be consumed both by the Ingress itself
+and by arkcase.app.ingress.backends
+
+Parameter: a dict with these keys:
+             - hostnames = the hostnames the Ingress serves
+             - portal = the portal configuration (see arkcase.portal)
+             - dev = the development configuration (see arkcase.dev)
+             - modules = the modules to publish (see arkcase.app.ingress.sanitize-modules)
+             - contentDialect = the content engine's dialect (see arkcase.cm.info)
+*/ -}}
+{{- define "arkcase.app.ingress.rules" -}}
+  {{- $hostnames := $.hostnames -}}
+  {{- $portal := $.portal -}}
+  {{- $dev := $.dev -}}
+  {{- $modules := $.modules -}}
+  {{- $contentDialect := $.contentDialect -}}
+  {{- range $host := $hostnames }}
+- host: {{ $host | quote }}
+  http:
+    paths:
+      - path: "/"
+        pathType: Prefix
+        backend:
+          service:
+            name: "core"
+            port:
+              number: 8443
+    {{- if $portal }}
+      # We'll re-enable this when we figure out how to cleanly
+      # expose Neo4j for user consumption
+      # - path: "/browser"
+      #   pathType: Prefix
+      #   backend:
+      #     service:
+      #       name: "analytics"
+      #       port:
+      #         number: 8443
+    {{- end }}
+    {{- if or $dev $modules.entries.artifacts }}
+      - path: "/artifacts"
+        pathType: Prefix
+        backend:
+          service:
+            name: "app-artifacts"
+            port:
+              number: 443
+    {{- end }}
+    {{- if or $dev $modules.entries.content }}
+      {{- if (eq $contentDialect "alfresco") }}
+      - path: "/alfresco"
+        pathType: Prefix
+        backend:
+          service:
+            name: "content-main"
+            port:
+              number: 8443
+      - path: "/api-explorer"
+        pathType: Prefix
+        backend:
+          service:
+            name: "content-share"
+            port:
+              number: 8443
+      - path: "/share"
+        pathType: Prefix
+        backend:
+          service:
+            name: "content-share"
+            port:
+              number: 8443
+      {{- end }}
+      {{- if (eq $contentDialect "s3") }}
+      - path: "/minio"
+        pathType: Prefix
+        backend:
+          service:
+            name: "content-main"
+            port:
+              number: 9000
+      {{- end }}
+    {{- end }}
+    {{- if or $dev $modules.entries.messaging }}
+      - path: "/console"
+        pathType: Prefix
+        backend:
+          service:
+            name: "messaging"
+            port:
+              number: 8443
+    {{- end }}
+    {{- if or $dev $modules.entries.reports }}
+      - path: "/pentaho"
+        pathType: Prefix
+        backend:
+          service:
+            name: "reports"
+            port:
+              number: 8443
+    {{- end }}
+    {{- if or $dev $modules.entries.search }}
+      - path: "/solr"
+        pathType: Prefix
+        backend:
+          service:
+            name: "search"
+            port:
+              number: 8983
+    {{- end }}
+  {{- end }}
+{{- end -}}
+
+{{- /*
+Compute the list of the services the Ingress may route to (each a map with the service's name, and
+its port as the Ingress refers to it), or an empty list if the Ingress is disabled. Only the app chart
+can tell which modules and content dialect are actually in use, so this includes all of them: the
+services use it to declare that they speak HTTPS (see __arkcase.subsystem.service.ingress.annotations),
+which is harmless for those the Ingress doesn't route to.
+
+Parameter: the root context (either "." or "$")
+*/ -}}
+{{- define "arkcase.app.ingress.backends" -}}
+  {{- $ingress := ($.Values.global.ingress | default dict) -}}
+  {{- $ingress = (kindIs "map" $ingress) | ternary $ingress dict -}}
+  {{- $result := list -}}
+  {{- if or (not (hasKey $ingress "enabled")) (not (empty (include "arkcase.toBoolean" $ingress.enabled))) -}}
+    {{- range $contentDialect := (list "alfresco" "s3") -}}
+      {{- $inputs := dict "hostnames" (list "backends") "portal" dict "dev" (dict "enabled" true) "modules" dict "contentDialect" $contentDialect -}}
+      {{- range $rule := (include "arkcase.app.ingress.rules" $inputs | fromYamlArray) -}}
+        {{- range $path := (dig "http" "paths" list $rule) -}}
+          {{- $service := (dig "backend" "service" dict $path) -}}
+          {{- if $service.name -}}
+            {{- $result = append $result (dict "name" $service.name "port" ($service.port | default dict)) -}}
+          {{- end -}}
+        {{- end -}}
+      {{- end -}}
+    {{- end -}}
+  {{- end -}}
+  {{- $result | uniq | toYaml -}}
+{{- end -}}
