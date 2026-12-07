@@ -899,5 +899,24 @@
 - name: ARKCASE_PREAUTH_FORMAT
   value: {{ include "arkcase.core.preauth.format" $ | quote }}
 - name: ARKCASE_PREAUTH_WINDOW
-  value: {{ (($.Values.preauth).window | default "PT30S") | toString | quote }}
+  value: {{ include "arkcase.core.preauth.window" $ | quote }}
+{{- end -}}
+
+{{- /*
+APP-2073: the window must be above zero and at most five minutes (PT#S, PT#M or PT#M#S): cipher-tools skips
+the age check for a zero window, so a captured value would never expire. Core and the portal enforce the same rule.
+*/ -}}
+{{- define "arkcase.core.preauth.window" -}}
+  {{- $window := (($.Values.preauth).window | default "PT30S" | toString | upper) -}}
+  {{- $pattern := "^PT(([0-9]+)M)?(([0-9]+)S)?$" -}}
+  {{- $seconds := 0 -}}
+  {{- if (and (regexMatch $pattern $window) (ne $window "PT")) -}}
+    {{- $minutes := (regexReplaceAll $pattern $window "${2}") | default "0" | atoi -}}
+    {{- $secs := (regexReplaceAll $pattern $window "${4}") | default "0" | atoi -}}
+    {{- $seconds = (add (mul $minutes 60) $secs) -}}
+  {{- end -}}
+  {{- if (or (le (int $seconds) 0) (gt (int $seconds) 300)) -}}
+    {{- fail (printf "Invalid preauth.window [%s]: use a duration above zero and at most PT5M, such as PT30S (APP-2073)" $window) -}}
+  {{- end -}}
+  {{- $window -}}
 {{- end -}}
