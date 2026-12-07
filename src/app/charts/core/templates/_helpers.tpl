@@ -885,19 +885,13 @@
   value: {{ $tomcatNative | toString | quote }}
 {{- end -}}
 
-{{- /* APP-2073: "encrypted" (default) or "secret"; fails the render on anything else */ -}}
-{{- define "arkcase.core.preauth.format" -}}
-  {{- $format := (($.Values.preauth).format | default "encrypted" | toString | lower) -}}
-  {{- if not (has $format (list "encrypted" "secret")) -}}
-    {{- fail (printf "Unknown preauth.format [%s]: use \"encrypted\" or \"secret\" (APP-2073)" $format) -}}
-  {{- end -}}
-  {{- $format -}}
-{{- end -}}
-
-{{- /* APP-2073: pre-auth header settings for core and the portal; must match on both */ -}}
+{{- /*
+APP-2073: pre-auth header settings for core and the portal; must match on both. Always "encrypted": the
+shared secret is always generated and mapped into these pods, so there is no plain-secret fallback to opt into.
+*/ -}}
 {{- define "arkcase.core.preauth.env" -}}
 - name: ARKCASE_PREAUTH_FORMAT
-  value: {{ include "arkcase.core.preauth.format" $ | quote }}
+  value: "encrypted"
 - name: ARKCASE_PREAUTH_WINDOW
   value: {{ include "arkcase.core.preauth.window" $ | quote }}
 {{- end -}}

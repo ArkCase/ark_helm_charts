@@ -18,14 +18,12 @@ configuration:
   alt-java: 17
 
 #
-# APP-2073: how the FOIA portal signs X-ARKCASE-EXTERNAL-USER for core.
-#   format: "encrypted" sends a cipher-tools value keyed with the generated pre-auth secret;
-#           "secret" sends the plain user name plus X-ARKCASE-PREAUTH-SECRET (APP-1951)
-#   window: how long core accepts an encrypted value (ISO-8601 duration)
+# APP-2073: the FOIA portal always sends X-ARKCASE-EXTERNAL-USER as a cipher-tools value encrypted with the
+# generated pre-auth secret; core accepts nothing else.
+#   window: how long core accepts an encrypted value (ISO-8601 duration, above zero and at most PT5M)
 # Core, the portal and this chart must be deployed from the same release.
 #
 preauth:
-  format: "encrypted"
   window: "PT30S"
 
 resources:
