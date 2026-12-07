@@ -271,6 +271,7 @@ spec:
             {{- include "arkcase.core.settings.env" $ | nindent 12 }}
             {{- include "arkcase.alt-java" $ | nindent 12 }}
             {{- include "arkcase.fips.legacy-env" $ | nindent 12 }}
+            {{- include "arkcase.core.preauth.env" $ | nindent 12 }}
             - name: EXTRA_BASE
               value: "/app/.extra"
             - name: EXTRA_SECRET
