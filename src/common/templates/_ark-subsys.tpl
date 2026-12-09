@@ -346,18 +346,18 @@ metadata:
         {{- toYaml . | nindent 4 }}
       {{- end }}
   annotations:
-      {{- with $ctx.Values.annotations }}
-        {{- toYaml . | nindent 4 }}
-      {{- end }}
-      {{- with $model.annotations }}
-        {{- toYaml . | nindent 4 }}
-      {{- end }}
-      {{- with $overrides.annotations }}
-        {{- toYaml . | nindent 4 }}
-      {{- end }}
-      {{- with (include "__arkcase.subsystem.service.ingress.annotations" (dict "ctx" $ctx "name" $serviceName "given" $givenAnnotations) | fromYaml) }}
-        {{- toYaml . | nindent 4 }}
-      {{- end }}
+    {{- with $ctx.Values.annotations }}
+      {{- toYaml . | nindent 4 }}
+    {{- end }}
+    {{- with $model.annotations }}
+      {{- toYaml . | nindent 4 }}
+    {{- end }}
+    {{- with $overrides.annotations }}
+      {{- toYaml . | nindent 4 }}
+    {{- end }}
+    {{- with (include "__arkcase.subsystem.service.ingress.annotations" (dict "ctx" $ctx "name" $serviceName "given" $givenAnnotations) | fromYaml) }}
+      {{- toYaml . | nindent 4 }}
+    {{- end }}
 spec:
   publishNotReadyAddresses: false
       {{- if (not $external) }}
