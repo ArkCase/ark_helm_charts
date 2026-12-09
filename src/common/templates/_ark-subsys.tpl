@@ -210,6 +210,43 @@ Parameter: a dict with these keys:
   {{- end -}}
 {{- end -}}
 
+{{- /*
+The app chart's Ingress backends, for charts deployed without it: there are none. The app chart
+defines the real arkcase.app.ingress.backends, which replaces this one (a parent chart's named
+templates take precedence over its subcharts').
+
+Parameter: the root context (either "." or "$")
+*/ -}}
+{{- define "arkcase.app.ingress.backends" -}}
+  {{- list | toYaml -}}
+{{- end -}}
+
+{{- /*
+Compute the annotations a Service gets because the release's Ingress routes to it (see
+arkcase.app.ingress.backends). The Ingress' backends all speak HTTPS, but Traefik only infers it from
+the Service's port (443, or a name starting with "https"), and only reads the scheme from the Service,
+not the Ingress. Annotations given explicitly for the Service take precedence.
+
+Parameter: a dict with these keys:
+             - ctx = the root context (either "." or "$")
+             - name = the name of the Service
+             - given = a list of the annotation maps given explicitly for the Service
+*/ -}}
+{{- define "__arkcase.subsystem.service.ingress.annotations" -}}
+  {{- $result := dict -}}
+  {{- range $backend := (include "arkcase.app.ingress.backends" $.ctx | fromYamlArray) -}}
+    {{- if (eq ($backend.name | toString) ($.name | toString)) -}}
+      {{- $result = dict "traefik.ingress.kubernetes.io/service.serversscheme" "https" -}}
+    {{- end -}}
+  {{- end -}}
+  {{- range $given := $.given -}}
+    {{- range $key, $value := ($given | default dict) -}}
+      {{- $result = unset $result $key -}}
+    {{- end -}}
+  {{- end -}}
+  {{- $result | toYaml -}}
+{{- end -}}
+
 {{- define "arkcase.subsystem.service.render" -}}
   {{- $ctx := $.ctx -}}
   {{- $model := $.model -}}
@@ -219,6 +256,7 @@ Parameter: a dict with these keys:
     {{- $type := $model.type -}}
     {{- $enableDebug := $model.enableDebug -}}
     {{- $overrides := $model.overrides -}}
+    {{- $givenAnnotations := list $ctx.Values.annotations $model.annotations $overrides.annotations -}}
     {{- $serviceName := $model.name -}}
     {{- $headlessName := $model.headless -}}
     {{- if not $external -}}
@@ -247,6 +285,9 @@ metadata:
           {{- toYaml . | nindent 4 }}
         {{- end }}
         {{- with $overrides.annotations }}
+          {{- toYaml . | nindent 4 }}
+        {{- end }}
+        {{- with (include "__arkcase.subsystem.service.ingress.annotations" (dict "ctx" $ctx "name" $headlessName "given" $givenAnnotations) | fromYaml) }}
           {{- toYaml . | nindent 4 }}
         {{- end }}
 spec:
@@ -293,6 +334,9 @@ metadata:
       {{- toYaml . | nindent 4 }}
     {{- end }}
     {{- with $overrides.annotations }}
+      {{- toYaml . | nindent 4 }}
+    {{- end }}
+    {{- with (include "__arkcase.subsystem.service.ingress.annotations" (dict "ctx" $ctx "name" $serviceName "given" $givenAnnotations) | fromYaml) }}
       {{- toYaml . | nindent 4 }}
     {{- end }}
 spec:
