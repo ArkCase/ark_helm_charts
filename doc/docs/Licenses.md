@@ -5,6 +5,7 @@
 * [Introduction](#introduction)
 * [Deployment Mode (Enterprise vs. Community)](#deployment-mode)
 * [Providing Licenses](#providing-licenses)
+* [Licenses Stored in Secrets](#licenses-in-secrets)
 * [Encoding Licenses](#encoding-licenses)
   * [Alfresco](#encoding-alfresco)
   * [Pentaho](#encoding-pentaho)
@@ -134,6 +135,35 @@ global:
         # ...
         ip7xmOa75sZJLQqFAwjXpsvP2yg27w7i4XLlSw==
 ```
+
+## <a name="licenses-in-secrets"></a>Licenses Stored in Secrets
+
+Instead of the Base-64 data, any of the license values described below may be a link to a key in an existing secret, with the same syntax used for the trusts:
+
+    secret://name[@namespace]#key
+    secret://[namespace/]name#key
+
+The secret's key must hold the actual (i.e. decoded) contents of the license file. For example:
+
+```yaml
+global:
+  licenses:
+    alfresco: "secret://alfresco-license#alfresco.lic"
+    pentaho:
+      - "secret://pentaho-licenses@licenses#pentaho-1.lic"
+      - "secret://licenses/pentaho-licenses#pentaho-2.lic"
+    milton:
+      properties: "secret://milton-license#milton.license.properties"
+      signature: "secret://milton-license#milton.license.sig"
+```
+
+Only secrets are supported, and both forms of a link may be mixed with Base-64 values as needed.
+
+If the secret is in the release's namespace (or no namespace is given), it's consumed directly. Pods can't consume secrets from other namespaces, so if it's in a different namespace, its referenced keys get copied (during deployment) into the product's own secret, in the release's namespace. Thus, changes to those secrets will only be picked up on the next deployment (i.e. `helm upgrade`).
+
+The product's own secret is named `${release}-${subsystem}-${product}` (e.g. `arkcase-content-alfresco`, `arkcase-reports-pentaho`, `arkcase-core-pdftron`), and it holds all of the product's license files that are given as Base-64 data, or copied from other namespaces.
+
+***NOTE**: the PDFNet license (`pdftron.pdfnet`) is the only one whose linked contents differ from its Base-64 value: while the Base-64 value only holds the license key (see below), the linked key must hold the whole license file, as provided by PDFTron/Apryse (i.e. including the `License Key:` line).*
 
 ## <a name="encoding-licenses"></a>Encoding Licenses
 

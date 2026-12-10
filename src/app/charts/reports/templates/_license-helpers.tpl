@@ -4,7 +4,7 @@
     {{- fail "The parameter must be the root context ($ or .)" -}}
   {{- end -}} 
 
-  {{- $result := dict -}}
+  {{- $files := dict -}}
   {{- $licenses := (include "arkcase.license" (dict "ctx" $ctx "name" "pentaho") | fromYaml) -}}
   {{- if and $licenses $licenses.data -}}
     {{- $licenses = $licenses.data -}}
@@ -12,16 +12,16 @@
       {{- fail (printf "Please make sure the pentaho licenses in global.licenses.pentaho is an array of files, not a %s" (kindOf $licenses)) -}}
     {{- end -}}
     {{- range $pos, $license := $licenses -}}
-      {{- $result = set $result (printf "pentaho_license_%d.lic" $pos) $license -}}
+      {{- $files = set $files (printf "pentaho_license_%d.lic" $pos) $license -}}
     {{- end -}}
   {{- end -}}
 
   {{- /* Always make sure that if portal/FOIA mode is active, we have EE licenses */ -}}
   {{- $portal := (include "arkcase.portal" $ | fromYaml) -}}
-  {{- if and $portal (not $result) -}}
+  {{- if and $portal (not $files) -}}
     {{- fail "Portal mode requires Pentaho Enterprise licenses, please add this information" -}}
   {{- end -}}
-  {{- $result | toYaml -}}
+  {{- include "arkcase.license.files" (dict "ctx" $ctx "product" "pentaho" "files" $files) -}}
 {{- end -}}
 
 {{- define "arkcase.pentaho.licenses" -}}
@@ -38,26 +38,6 @@
   {{- include "__arkcase.tools.getCachedValue" $args -}}
 {{- end -}}
 
-{{- define "arkcase.pentaho.license.secrets" -}}
-  {{- $licenses := (include "arkcase.pentaho.licenses" . | fromYaml) -}}
-  {{- if $licenses }}
-#
-# Apply licenses
-#
-    {{- range $key, $value := $licenses }}
-{{ $key }}: |- {{- $value | nindent 2 }}
-    {{- end }}
-  {{- end }}
-{{- end -}}
-
-{{- define "arkcase.pentaho.license.secret.name" -}}
-  {{ $ctx := $ -}}
-  {{- if not (include "arkcase.isRootContext" $ctx) -}}
-    {{- fail "Must include the root context as the only parameter" -}}
-  {{- end -}}
-  {{- printf "%s-%s-licenses" $.Release.Name (include "arkcase.subsystem.name" $) -}}
-{{- end -}}
-
 {{- define "arkcase.pentaho.license.volumeMounts" -}}
   {{- $ctx := $ -}}
   {{- $path := "/app/init/licenses" -}}
@@ -69,9 +49,9 @@
     {{- $path = (hasKey $ "path" | ternary ($.path | default "" | toString) "" | default $path) -}}
   {{- end }}
   {{- $licenses := (include "arkcase.pentaho.licenses" $ctx | fromYaml) -}}
-  {{- if $licenses -}}
+  {{- if $licenses.refs -}}
 # License mounts begin
-    {{- range $key, $value := $licenses }}
+    {{- range $key := (keys $licenses.refs | sortAlpha) }}
 - name: "pentaho-licenses"
   mountPath: {{ printf "%s/%s" $path $key | quote }}
   subPath: {{ $key | quote }}
@@ -87,13 +67,9 @@
     {{- fail "Must include the root context as the only parameter" -}}
   {{- end -}}
   {{- $licenses := (include "arkcase.pentaho.licenses" $ctx | fromYaml) -}}
-  {{- if $licenses -}}
+  {{- if $licenses.refs -}}
 # License volume begins
-- name: "pentaho-licenses"
-  secret:
-    optional: false
-    secretName: {{ include "arkcase.pentaho.license.secret.name" $ctx | quote }}
-    defaultMode: 0444
+    {{- include "arkcase.license.volume" (dict "name" "pentaho-licenses" "refs" $licenses.refs) }}
 # License volume ends
   {{- end -}}
 {{- end -}}
