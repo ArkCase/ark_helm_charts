@@ -5,6 +5,7 @@
 * [Introduction](#introduction)
 * [Component Overview](#component-overview)
 * [Configuration](#configuration)
+* [Disruption Budgets](#disruption-budgets)
 * [Component Details](#component-details)
     * [ArkCase](#arkcase)
     * [Artemis](#artemis)
@@ -119,6 +120,42 @@ Here's a breakdown of what each configuration value means:
 * **onePerHost** : set a `podAntiAffinity` policy that prefers (`false`) not scheduling two replicas of the same pod on the same cluster worker replica (by hostname), but will allow it to happen if unavoidable in order to satisfy the requisite number of replicas, vs. one that flat out forbids it (`true`) and will not schedule any pods that would violate that affinity rule.
 * **replicas** : the number of replicas that this component should use for its deployment. Some components ignore this value due to the chosen clustering strategy, while others may use it as the basis for computing the *actual* number of replicas required.
 * **resources** : the resource allocations to grant to each Pod replica when clustering is enabled, following the same syntax as described [in this document](Resources.md).
+
+## <a name="disruption-budgets"></a>Disruption Budgets
+
+Every clustered component with more than one replica gets a [PodDisruptionBudget](https://kubernetes.io/docs/concepts/workloads/pods/disruptions/), so voluntary disruptions (i.e. draining nodes for an upgrade, or to scale the cluster down) never take down more of its pods at once than it can do without. Each component (or each part of a component, such as ArkCase's main and portal parts) gets its own, covering only its own pods:
+
+| Component | Budget | With the default replicas |
+|--|--|--|
+|ZooKeeper|At least `51%` available (a majority, as its quorum requires)|1 of 3 may be down|
+|Vector database (AI): etcd|At least `51%` available (a majority, as its quorum requires)|1 of 3 may be down|
+|Solr|At least `51%` available (a majority), except with only 2 replicas, where 1 may be down|1 of 2 may be down|
+|MinIO|At most `25%` unavailable (what its default erasure coding parity tolerates)|N/A (1 node by default)|
+|Everything else|At most `50%` unavailable|1 of 2 may be down|
+
+Kubernetes rounds these percentages up, so a majority stays available regardless of ZooKeeper's (or etcd's, or Solr's) replica count. Components with a single replica get no budget, since there's nothing to keep available, and it would only block drains. Pods that aren't ready may always be evicted, so a pod that can't start never blocks a drain.
+
+***NOTE**: a drain waits until each component's evicted pods are ready elsewhere before it evicts their peers, so draining a node may take as long as the components on it take to start up (several minutes, for ArkCase).*
+
+The budgets may be disabled altogether, or per component (or part), and replaced per component (or part) with either `minAvailable` or `maxUnavailable`, as a number or a percentage:
+
+```yaml
+global:
+  # Disable all the budgets (i.e. for development clusters)
+  podDisruptionBudget:
+    enabled: false
+
+# Per component (here, ArkCase)
+core:
+  podDisruptionBudget:
+    # Optional: disable this component's budgets
+    enabled: true
+    # Optional: replace the budget, for all its parts
+    maxUnavailable: 1
+    # Optional: settings for a single part, which take precedence
+    portal:
+      minAvailable: "50%"
+```
 
 ## <a name="component-details"></a>Component Details
 
