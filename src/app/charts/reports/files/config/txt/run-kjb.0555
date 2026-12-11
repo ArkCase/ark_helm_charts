@@ -283,7 +283,7 @@ __main()
 	OPT+=" ${PENTAHO_LICENSE_OPT:-}"
 
 	running "Running the Kettle job from [${JOB}]"
-	local START="$(date -u "%+s")"
+	local START="$(date -u "+%s")"
 	RC=0
 	(
 		__render_lock "${JOB_LOCK}" "${JOB_ID}" "${RUN_KJB_TIMESTAMP}" "${JOB_CALLER}" "${PARAM[@]}" "${CUSTOM[@]}"
@@ -291,7 +291,7 @@ __main()
 		execute ./kitchen.sh "${PARAM[@]}" "${CUSTOM[@]}" -param:"JOB_OUTPUT_DIR=${JOB_OUTPUT_DIR}" -file:"${JOB}" "${LOG_FLAG[@]}" < /dev/null
 	) || RC=${?}
 	local FINISHED="$(date -u -Ins)"
-	local DURATION="$(secs_to_timestr "$(( $(date -u "%+s") - START ))")"
+	local DURATION="$(secs_to_timestr "$(( $(date -u "+%s") - START ))")"
 
 	[ ${RC} == 0 ] && ok "Job succeeded after ${DURATION}" || err "Job failed after ${DURATION} (rc=${RC})"
 
@@ -313,10 +313,14 @@ __main()
 
 	# Whatever the output, try to gather all output data
 	local JOB_OUTPUT_TAR="${JOB_RUNS_DIR}/${JOB_RUN_NAME}.tar.gz"
-	if OUT="$(tar -C "${JOB_RUNS_DIR}" -czvf "${JOB_OUTPUT_TAR}" "${JOB_RUN_NAME}" </dev/null 2>&1)" ; then
-		ok "Job run output archived at [${JOB_OUTPUT_TAR}]"
+	local JOB_OUTPUT_TMP="${JOB_OUTPUT_TAR}.tmp"
+	# Publish atomically to avoid dirty reads
+	if OUT="$(tar -C "${JOB_RUNS_DIR}" -czvf "${JOB_OUTPUT_TMP}" "${JOB_RUN_NAME}" </dev/null 2>&1)" ; then
+		mv -f "${JOB_OUTPUT_TMP}" "${JOB_OUTPUT_TAR}" \
+			&& ok "Job run output archived at [${JOB_OUTPUT_TAR}]" \
+			|| fail "Failed to move the temporary TAR file to its final location at [${JOB_OUTPUT_TAR}] (rc=${?})"
 	else
-		rm -f "${JOB_OUTPUT_TAR}" &>/dev/null || true
+		rm -f "${JOB_OUTPUT_TMP}" &>/dev/null || true
 		err "Failed to create the job output archive at [${JOB_OUTPUT_TAR}] (rc=${?}):\n${OUT}"
 	fi
 
