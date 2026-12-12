@@ -7,12 +7,6 @@ set -euo pipefail
 #
 init_ssl
 
-#
-# Load the environment file, if present
-#
-set_or_default ETL_ENV "${HOME}/.etl-env"
-is_file_readable "${ETL_ENV}" && source "${ETL_ENV}"
-
 usage()
 {
 	echo -e "usage: ${BASH_SOURCE:-${0}} [-p ... | --param ...] [-c ... | --custom ...] file.kjb"
@@ -32,10 +26,13 @@ cleanup_runs()
 		fi
 	fi
 
-	# Retention within this job's own log tree: the run logs are named
-	# ${JOB_ID}-<ts>.log, so the file name here is ${JOB_NAME}-<ts>.log.gz.
-	# Newest last: keep the newest KEEP_RUNS, remove the rest.
-	find "${JOB_RUNS_DIR}" -type f -name "${JOB_NAME}-*.tar.gz" -print0 | \
+	# Retention: this job's bundles are ${JOB_NAME}-<ts>.tar.gz in the
+	# home's runs dir, and the reverse sort lists them newest first, so
+	# the newest KEEP_RUNS are kept and every older one is removed. The
+	# pattern spells the timestamp out: several jobs can share a home
+	# (and its runs dir), and "report-*" alone would also match the
+	# bundles of a job named "report-extra".
+	find "${JOB_RUNS_DIR}" -type f -name "${JOB_NAME}-[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9][0-9][0-9]Z.tar.gz" -print0 | \
 		sort -z -r | \
 		tail -z -n +$(( KEEP_RUNS + 1 )) | \
 		xargs -0 -r rm -fv
@@ -52,6 +49,11 @@ cleanup()
 {
 	local RC=${?}
 	cleanup_runs || true
+	# The run's private rendering area (see __stage_config), whatever
+	# the outcome. A launcher killed outright (SIGKILL) skips this, but
+	# the area lives under /tmp in the container, so a pod bounce
+	# clears any straggler.
+	[ -n "${RUN_TMP_DIR:-}" ] && rm -rf "${RUN_TMP_DIR}" &>/dev/null || true
 	return ${RC}
 }
 
@@ -96,8 +98,9 @@ set_or_default PENTAHO_PDI_HOME "${BASE_DIR}/pentaho-pdi"
 set_or_default CONF_KJB "config"
 
 #
-# Make sure the file exists and is in the expected location for all jobs. This
-# is important because this is where the daemon will 
+# Make sure the file exists and is in the expected location for all jobs:
+# inside a subdirectory of JOBS_DIR, where the server discovers its jobs
+# and looks for their locks and runs
 #
 require_file_readable "${JOB}"
 JOB_PATH="$(realpath --relative-base="${JOBS_DIR}" -- "${JOB}")"
@@ -145,28 +148,66 @@ ensure_dir "${JOB_OUTPUT_DIR}"
 export DEV_NULL="/dev/null"
 
 #
-# No lock is set, so compute our own
-#
 # The lock mode the launcher enforces: 'default' is per-job (the job's
 # own lock, so different jobs can run concurrently), 'single' is
 # global (one lock for everything, so no two jobs run at once),
 # 'none' disables locking. The server exports JOB_LOCK_MODE for API
-# runs; standalone runs set it
+# runs; a run started by hand falls back to the server's own setting,
+# ETL_SERVER_JOB_LOCK_MODE (as JOBS_DIR falls back to
+# ETL_SERVER_JOBS_DIR), so it locks what the server's runs lock
+#
+# The lock file itself: RUN_KJB_LOCK when it is given (the server
+# passes the lock it reads back), otherwise the one the mode picks.
 
-set_or_default JOB_LOCK_MODE "default"
+set_or_default JOB_LOCK_MODE "${ETL_SERVER_JOB_LOCK_MODE:-default}"
 case "${JOB_LOCK_MODE,,}" in
-	default ) JOB_LOCK="${JOB_HOME}/${JOB_NAME}.lock" ;;
+	default ) MODE_LOCK="${JOB_HOME}/${JOB_NAME}.lock" ;;
 
-	single ) JOB_LOCK="${JOBS_DIR}/global.lock" ;;
+	single ) MODE_LOCK="${JOBS_DIR}/global.lock" ;;
 
-	none ) JOB_LOCK="${DEV_NULL}" ;;
+	none ) MODE_LOCK="${DEV_NULL}" ;;
 
 	*) fail "JOB_LOCK_MODE must be 'default', 'single', or 'none' (got '${JOB_LOCK_MODE}')" ;;
 esac
+JOB_LOCK="${RUN_KJB_LOCK:-${MODE_LOCK}}"
 
 # The account the launcher runs as; recorded in the lock file as who
 # started the job.
 export JOB_CALLER="${SUDO_USER:-${USER:-"$(id -un)"}}"
+
+# Render one template file into place atomically: into a temporary
+# file next to the target, then renamed over it, so a reader never sees
+# a half-written file — another run of a job in the same home may be
+# reading it.
+__render_to()
+{
+	local SRC="${1}"
+	local TGT="${2}"
+	local TMP="${TGT}.tmp.${BASHPID}"
+	mkdir -p "$(dirname "${TGT}")" || return ${?}
+	if ! render-template < "${SRC}" > "${TMP}" ; then
+		rm -f "${TMP}" &>/dev/null || true
+		return 1
+	fi
+	mv -f "${TMP}" "${TGT}"
+}
+
+# Where a rendered template goes: templates of the configuration
+# directory (${CONF_NAME}, e.g. config.tpl/.kettle/shared.xml) render
+# into the run's private copy of it under ${RUN_HOME}, which is what
+# KETTLE_HOME and the metastore point at — so jobs sharing a home never
+# render over each other's configuration; any other template renders in
+# place in the job's home (atomically, see __render_to), since what
+# consumes it finds it by its path there.
+__render_target()
+{
+	local TGT="${1}"
+	if [ "${TGT}" == "${CONF_NAME}" ] || [[ "${TGT}" == "${CONF_NAME}/"* ]] ; then
+		echo "${RUN_HOME}/${TGT}"
+	else
+		echo "${JOB_HOME}/${TGT}"
+	fi
+}
 
 __render_templates()
 {
@@ -181,6 +222,10 @@ __render_templates()
 	# If the found item is a file, it will be rendered
 	# to its corresponding file, minus the "*.tpl" suffix,
 	# in the same directory.
+	#
+	# Either way the target is chosen by __render_target: the run's
+	# private copy for the configuration directory, the job's home for
+	# anything else.
 	#
 	# We're careful here to avoid double-rendering, so
 	# first we find all files with the name "*.tpl", but
@@ -201,7 +246,7 @@ __render_templates()
 		# Remove the trailing ".tpl"
 		TGT="${SRC%.*}"
 		say "Rendering [${TGT}]..."
-		render-template < "${JOB_HOME}/${SRC}" > "${JOB_HOME}/${TGT}"
+		__render_to "${JOB_HOME}/${SRC}" "$(__render_target "${TGT}")" || fail "Failed to render [${SRC}]"
 	done < <(find "${JOB_HOME}" -type f -iname '*.tpl' -not -ipath '*/*.tpl/*' -printf "%P\n" | sort)
 
 	say "Rendering any necessary templated directories"
@@ -216,13 +261,27 @@ __render_templates()
 			# Pre-pend the orignal template directory path
 			SRC="${SRC_DIR}/${SRC}"
 			say "\tRendering [${TGT}]..."
-			mkdir -p "${JOB_HOME}/${TGT_DIR}"
-			render-template < "${JOB_HOME}/${SRC}" > "${JOB_HOME}/${TGT}"
+			__render_to "${JOB_HOME}/${SRC}" "$(__render_target "${TGT}")" || fail "Failed to render [${SRC}]"
 		done < <(find "${JOB_HOME}/${SRC_DIR}" -type f -printf "%P\n" | sort)
 	done < <(find "${JOB_HOME}" -type d -iname '*.tpl' -not -ipath '*/*.tpl/*' -printf "%P\n" | sort)
 
 	say "Template rendering completed"
 	return 0
+}
+
+# Give the run its private copy of the job's configuration directory:
+# a temporary directory under /tmp (TMPDIR) holding ${CONF_NAME} as
+# deployed, which the configuration templates then render into. Jobs
+# sharing a home (and so its configuration directory) each render and
+# read their own copy. cleanup() removes it on the run's exit.
+__stage_config()
+{
+	RUN_TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/run-kjb.${JOB_NAME}.${RUN_KJB_TIMESTAMP}.XXXXXXXX")" || fail "Failed to create the run's temporary directory"
+	RUN_HOME="${RUN_TMP_DIR}/home"
+	mkdir -p "${RUN_HOME}" || fail "Failed to create the run's private home at [${RUN_HOME}]"
+	if is_dir_readable "${JOB_HOME}/${CONF_NAME}" ; then
+		cp -a "${JOB_HOME}/${CONF_NAME}" "${RUN_HOME}/" || fail "Failed to copy the configuration directory [${JOB_HOME}/${CONF_NAME}] to [${RUN_HOME}]"
+	fi
 }
 
 __main()
@@ -233,21 +292,9 @@ __main()
 	################################################################################
 	# Are there any templates to render?
 	################################################################################
-	CONF_KJB="${JOB_HOME}/${CONF_KJB}"
-
-	if is_dir_readable "${CONF_KJB}" ; then
-		say "Found the configuration directory at [${CONF_KJB}]"
-		# The config directory should contain a kettle directory
-		# with all the files (or templates) that would go in .kettle,
-		# and a metastore directory with all the files (or templates)
-		# that would go in .pentaho/metastore
-
-		is_dir_readable "${CONF_KJB}/.kettle" && export KETTLE_HOME="${CONF_KJB}"
-		is_dir_readable "${CONF_KJB}/metastore" && export JAVA_TOOL_OPTIONS="${JAVA_TOOL_OPTIONS:-} -DPENTAHO_METASTORE_FOLDER=${CONF_KJB}"
-
-	else
-		say "The configuration directory [${CONF_KJB}] was not found, will not set the KETTLE_HOME and PENTAHO_METASTORE_FOLDER variables"
-	fi
+	# The configuration directory's name within the job's home; the
+	# directory the run uses is chosen below, once rendering is done.
+	CONF_NAME="${CONF_KJB}"
 
 	export KEYSTORE_PATH="${JAVA_KEYSTORE}"
 	export KEYSTORE_PASSWORD="${JAVA_KEYSTORE_PASSWORD}"
@@ -260,8 +307,28 @@ __main()
 		# in developers' environments
 		require_exe render-template encrypt-passwords
 
+		# The run's private copy of the configuration directory, which
+		# the configuration templates render into
+		__stage_config
+
 		# Run as a subshell b/c it changes directory/whatnot
-		( __render_templates )
+		( __render_templates ) || fail "Template rendering failed"
+	fi
+
+	# The configuration directory the run uses: its private, rendered
+	# copy when there is one, otherwise (rendering disabled, or nothing
+	# to configure) the one deployed in the job's home. It should
+	# contain a .kettle directory with all the files that go in
+	# .kettle, and a metastore directory with all the files that go in
+	# .pentaho/metastore.
+	CONF_KJB="${JOB_HOME}/${CONF_NAME}"
+	[ -n "${RUN_HOME:-}" ] && is_dir_readable "${RUN_HOME}/${CONF_NAME}" && CONF_KJB="${RUN_HOME}/${CONF_NAME}"
+	if is_dir_readable "${CONF_KJB}" ; then
+		say "Using the configuration directory at [${CONF_KJB}]"
+		is_dir_readable "${CONF_KJB}/.kettle" && export KETTLE_HOME="${CONF_KJB}"
+		is_dir_readable "${CONF_KJB}/metastore" && export JAVA_TOOL_OPTIONS="${JAVA_TOOL_OPTIONS:-} -DPENTAHO_METASTORE_FOLDER=${CONF_KJB}"
+	else
+		say "The configuration directory [${CONF_KJB}] was not found, will not set the KETTLE_HOME and PENTAHO_METASTORE_FOLDER variables"
 	fi
 
 	LOG_FLAG=()
@@ -410,9 +477,9 @@ trap cleanup EXIT
 # server's status/409/stop read back), or /dev/null in no-lock mode
 # (the __flock call returns immediately, no flock at all).
 LOCK_MSG="An instance of [${JOB_ID}] is already running"
-[ "${JOB_LOCK_MODE}" == "single" ] && LOCK_MSG="A job is already running (single mode): the global lock [${JOB_LOCK}] is held"
+[ "${JOB_LOCK_MODE,,}" == "single" ] && LOCK_MSG="A job is already running (single mode): the global lock [${JOB_LOCK}] is held"
 {
-	__flock "${LOCK_FD}" "${LOCK_MSG}"
+	__flock "${LOCK_FD}" "${JOB_LOCK}" "${LOCK_MSG}"
 	__main "${@}" || exit ${?}
 	exit 0
 } {LOCK_FD}<"${JOB_LOCK}"
