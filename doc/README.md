@@ -89,4 +89,20 @@ global:
 
 You can also specify the value using `--set global.security.serviceAccountName=arkcase-service-account` at deploy time as part of the `helm` command.
 
+### Service account annotations (e.g. IRSA)
+
+Core (and the Portal, if enabled) renders its own ServiceAccount. You can add annotations and labels to it - for instance, to bind it to an AWS IAM role via [IRSA](https://docs.aws.amazon.com/eks/latest/userguide/iam-roles-for-service-accounts.html):
+
+```yaml
+core:
+  serviceAccount:
+    annotations:
+      eks.amazonaws.com/role-arn: "arn:aws:iam::123456789012:role/arkcase-core"
+    labels:
+      # Optional extra labels
+      team: "platform"
+```
+
+Or, at deploy time: `--set-string 'core.serviceAccount.annotations.eks\.amazonaws\.com/role-arn=arn:aws:iam::123456789012:role/arkcase-core'`. Nothing is added when these values are empty.
+
 Finally, this chart currently doesn't support individualized service accounts for each component because no such requirement has been identified. This is not, however, out of the question should a solid use-case for this functionality be discovered.
