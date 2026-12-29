@@ -1,0 +1,9 @@
+#!/bin/bash
+set -eou pipefail
+. /.functions
+
+require_exe run-developer
+
+[ ${#} -lt 1 ] && set -- "/bin/bash"
+
+exec sudo --non-interactive --preserve-env run-developer "${@}"
