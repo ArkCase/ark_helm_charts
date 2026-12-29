@@ -139,6 +139,8 @@ spec:
           env: {{- include "arkcase.tools.baseEnv" $ | nindent 12 }}
             {{- include "arkcase.cluster.env" $ | nindent 12 }}
             {{- include "arkcase.subsystem-access.env" $ | nindent 12 }}
+            # Only the administrators may log into the console
+            {{- include "arkcase.subsystem-access.env" (dict "ctx" $ "conn" "admin" "key" "roles" "name" "HAWTIO_ROLE") | nindent 12 }}
             {{- include "arkcase.acme.env" $ | nindent 12 }}
             {{- include "arkcase.cluster.discovery.env" (dict "ctx" $ "port" "jgroup") | nindent 12 }}
             {{- include "arkcase.alt-java" $ | nindent 12 }}
