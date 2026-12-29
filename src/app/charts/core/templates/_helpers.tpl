@@ -105,6 +105,13 @@
       {{- $num = add 1 $num }}
     {{- end }}
   {{- end -}}
+  {{- /* The developer-mode scripts may only be available in development mode */ -}}
+  {{- if $dev }}
+    {{- include "arkcase.file-resource.volumeMount" (dict "ctx" $ctx "mountPath" "/usr/local/bin/entrypoint") }}
+    {{- include "arkcase.file-resource.volumeMount" (dict "ctx" $ctx "mountPath" "/usr/local/bin/run-developer") }}
+    {{- include "arkcase.file-resource.volumeMount" (dict "ctx" $ctx "mountPath" "/usr/local/bin/become-developer") }}
+    {{- include "arkcase.file-resource.volumeMount" (dict "ctx" $ctx "mountPath" "/etc/sudoers.d/02-developer-mode") }}
+  {{- end -}}
 {{- end -}}
 
 {{- define "arkcase.core.dev.volumes" -}}

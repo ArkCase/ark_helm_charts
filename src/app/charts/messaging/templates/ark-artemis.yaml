@@ -80,6 +80,8 @@ spec:
           {{- include "arkcase.image" $ | nindent 10 }}
           env: {{- include "arkcase.tools.baseEnv" $ | nindent 12 }}
             {{- include "arkcase.subsystem-access.env" $ | nindent 12 }}
+            # Only the administrators may log into the console
+            {{- include "arkcase.subsystem-access.env" (dict "ctx" $ "conn" "admin" "key" "roles" "name" "HAWTIO_ROLE") | nindent 12 }}
             {{- include "arkcase.acme.env" $ | nindent 12 }}
             - name: ARTEMIS_NEW_USER_MODEL
               value: "true"
