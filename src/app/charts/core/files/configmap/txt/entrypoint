@@ -1,0 +1,10 @@
+#!/bin/bash
+
+set -euo pipefail
+. /.functions
+
+require_exe run-developer /usr/local/bin/tomcat
+
+# We use a wrapper script that *should* do the right thing with
+# respect to user IDs, groupIds, etc.
+exec run-developer /usr/local/bin/tomcat "${@}"

@@ -5,10 +5,12 @@
   {{- $devGid := (empty $dev) | ternary 1997 $dev.gid | int64 -}}
   {{- $portal := (include "arkcase.portal" $ | fromYaml) -}}
   {{- $content := (include "arkcase.cm.info" $ | fromYaml) -}}
-  {{- $serviceAccountName := (include "arkcase.serviceAccountName" $) }}
+  {{- $serviceAccountName := (include "arkcase.serviceAccountName" $) -}}
+  {{- $fullName := (include "arkcase.fullname" $) -}}
+  {{- $extraName := (printf "%s-extra" $fullName) -}}
   {{- $saml := (include "arkcase.core.sso.saml" $ | fromYaml) -}}
 ---
-  {{- $serviceAccountName = (or (empty $serviceAccountName) (eq "default" $serviceAccountName)) | ternary (include "arkcase.fullname" $) $serviceAccountName }}
+  {{- $serviceAccountName = (or (empty $serviceAccountName) (eq "default" $serviceAccountName)) | ternary $fullName $serviceAccountName }}
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -46,7 +48,7 @@ roleRef:
 apiVersion: apps/v1
 kind: StatefulSet
 metadata:
-  name: {{ include "arkcase.fullname" $ | quote }}
+  name: {{ $fullName | quote }}
   namespace: {{ $.Release.Namespace | quote }}
   labels: {{- include "arkcase.labels.service" $ | nindent 4 }}
     {{- with ($.Values.labels).common }}
@@ -65,7 +67,7 @@ spec:
   podManagementPolicy: Parallel
   template:
     metadata:
-      name: {{ include "arkcase.fullname" $ | quote }}
+      name: {{ $fullName | quote }}
       namespace: {{ $.Release.Namespace | quote }}
       labels: {{- include "arkcase.labels.service" $ | nindent 8 }}
         {{- include "arkcase.labels.deploys" "arkcase,alfresco" | nindent 8 }}
@@ -90,7 +92,7 @@ spec:
       {{- if $serviceAccountName }}
       serviceAccountName: {{ $serviceAccountName | quote }}
       {{- end }}
-      securityContext: {{- include "arkcase.securityContext" $ | nindent 8 }}
+      securityContext: {{- include "arkcase.core.seed-content.podSecurityContext" (dict "ctx" $ "seed" true) | nindent 8 }}
       initContainers:
         - name: init-deployer
           {{- include "arkcase.image" (dict "ctx" $ "name" "deployer" "repository" "arkcase/deployer") | nindent 10 }}
@@ -174,6 +176,7 @@ spec:
         {{- include "arkcase.initDependencies.container" (dict "ctx" $ "name" "init-dependencies") | nindent 8 }}
         - name: init-seed-content
           {{- include "arkcase.image" (dict "ctx" $ "name" "seed-content" "repository" "arkcase/nettest") | nindent 10 }}
+          securityContext: {{- include "arkcase.core.seed-content.securityContext" (dict "ctx" $ "gid" $devGid) | nindent 12 }}
           {{- $contentScript := printf "/seed-content.%s" $content.dialect }}
           {{- $contentData := printf "%s.yaml" $contentScript }}
           command: [ "/usr/local/bin/only-once" ]
@@ -189,7 +192,7 @@ spec:
             - name: INIT_SEED_USERNAME
               valueFrom:
                 secretKeyRef:
-                  name: &secretName {{ include "arkcase.fullname" $ | quote }}
+                  name: &secretName {{ $fullName | quote }}
                   key: "contentUsername"
             - name: INIT_SEED_PASSWORD
               valueFrom:
@@ -224,9 +227,24 @@ spec:
       containers:
         - name: arkcase
           {{- include "arkcase.image" $ | nindent 10 }}
+          envFrom:
+            - prefix: &extra-secret-prefix "ARK_EXTRA_SECRET_"
+              secretRef:
+                name: &extra-name {{ $extraName | quote }}
+                optional: true
+            - prefix: &extra-conf-prefix "ARK_EXTRA_CONF_"
+              configMapRef:
+                name: *extra-name
+                optional: true
           env: {{- include "arkcase.tools.baseEnv" $ | nindent 12 }}
             {{- include "arkcase.acme.env" $ | nindent 12 }}
             {{- include "arkcase.fips.legacy-env" $ | nindent 12 }}
+            - name: EXTRA_BASE
+              value: "/app/.extra"
+            - name: EXTRA_SECRET
+              value: "$(EXTRA_BASE)/secret"
+            - name: EXTRA_CONF
+              value: "$(EXTRA_BASE)/conf"
             - name: HOME_DIR
               value: *homeDir
             - name: CONF_DIR
@@ -324,6 +342,8 @@ spec:
             {{- if $dev }}
             - name: DEVELOPMENT
               value: "true"
+            - name: SSL_INIT_DEFERRED
+              value: "true"
             - name: DEV_UID
               value: {{ $devUid | toString | quote }}
             - name: DEV_GID
@@ -361,6 +381,10 @@ spec:
           volumeMounts:
             {{- include "arkcase.trusts.mount" $ | nindent 12 }}
             {{- include "arkcase.acme.volumeMount" $ | nindent 12 }}
+            - name: &extra-secret "extra-secret"
+              mountPath: "/app/.extra/secret"
+            - name: &extra-conf "extra-conf"
+              mountPath: "/app/.extra/conf"
             - name: *homeVol
               mountPath: *homeDir
             - name: *confVol
@@ -370,6 +394,25 @@ spec:
             - name: *warsVol
               mountPath: "/app/tomcat/webapps"
             {{- include "arkcase.core.dev.runMounts" $ | nindent 12 }}
+            {{- /* The developer-mode scripts may only be available in development mode */}}
+            {{- if $dev }}
+            - name: *configMap
+              mountPath: "/usr/local/bin/entrypoint"
+              subPath: &devEntrypoint "entrypoint"
+              readOnly: true
+            - name: *configMap
+              mountPath: "/usr/local/bin/run-developer"
+              subPath: &runDeveloper "run-developer"
+              readOnly: true
+            - name: *configMap
+              mountPath: "/usr/local/bin/become-developer"
+              subPath: &becomeDeveloper "become-developer"
+              readOnly: true
+            - name: *configMap
+              mountPath: "/etc/sudoers.d/02-developer-mode"
+              subPath: &developerModeSudoers "02-developer-mode"
+              readOnly: true
+            {{- end }}
             - name: *configMap
               mountPath: "/usr/local/bin/tomcat-live"
               subPath: &tomcatLive "tomcat-live"
@@ -484,6 +527,15 @@ spec:
             {{- end }}
         - name: cloudconfig
           {{- include "arkcase.image" (dict "ctx" $ "name" "cloudconfig" "repository" "arkcase/cloudconfig") | nindent 10 }}
+          envFrom:
+            - prefix: *extra-secret-prefix
+              secretRef:
+                name: *extra-name
+                optional: true
+            - prefix: *extra-conf-prefix
+              configMapRef:
+                name: *extra-name
+                optional: true
           env: {{- include "arkcase.tools.baseEnv" $ | nindent 12 }}
             {{- include "arkcase.acme.env" $ | nindent 12 }}
             {{- include "arkcase.fips.legacy-env" $ | nindent 12 }}
@@ -502,6 +554,8 @@ spec:
                 {{- end }}
             {{- if $dev }}
             - name: DEVELOPMENT
+              value: "true"
+            - name: SSL_INIT_DEFERRED
               value: "true"
             - name: DEV_UID
               value: {{ $devUid | toString | quote }}
@@ -569,6 +623,16 @@ spec:
       volumes:
         {{- include "arkcase.trusts.volume" $ | nindent 8 }}
         {{- include "arkcase.acme.volume" $ | nindent 8 }}
+        - name: *extra-secret
+          secret:
+            optional: true
+            secretName: *extra-name
+            defaultMode: 0444
+        - name: *extra-conf
+          configMap:
+            optional: true
+            name: *extra-name
+            defaultMode: 0444
         - name: *secrets
           secret:
             optional: false
@@ -622,9 +686,23 @@ spec:
         - name: *configMap
           configMap:
             optional: false
-            name: {{ include "arkcase.fullname" $ | quote }}
+            name: {{ $fullName | quote }}
             defaultMode: 0444
             items:
+              {{- if $dev }}
+              - key: *devEntrypoint
+                path: *devEntrypoint
+                mode: 0555
+              - key: *runDeveloper
+                path: *runDeveloper
+                mode: 0555
+              - key: *becomeDeveloper
+                path: *becomeDeveloper
+                mode: 0555
+              - key: *developerModeSudoers
+                path: *developerModeSudoers
+                mode: 0440
+              {{- end }}
               - key: *deploy
                 path: *deploy
                 mode: 0555

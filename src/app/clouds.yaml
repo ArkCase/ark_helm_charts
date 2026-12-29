@@ -73,17 +73,12 @@ ai5:
     # This is a quirk of our implementation ...
     external-dns.alpha.kubernetes.io/hostname: >
       {{- (hasSuffix ".com" $.url.hostname) | ternary (printf "%s.net" ($.url.hostname | trimSuffix ".com")) $.url.hostname -}}
+    external-dns.kubernetes.io/hostname: >
+      {{- (hasSuffix ".com" $.url.hostname) | ternary (printf "%s.net" ($.url.hostname | trimSuffix ".com")) $.url.hostname -}}
     cert-manager.io/common-name: >
       {{- $.url.hostname -}}
     cert-manager.io/cluster-issuer: >
       {{- index $.url.domains 2 | replace "." "-" -}}
-    nginx.ingress.kubernetes.io/backend-protocol: >
-      {{- $.url.scheme | upper -}}
-    nginx.ingress.kubernetes.io/ssl-redirect: "true"
-    nginx.ingress.kubernetes.io/preserve-trailing-slash: "true"
-    nginx.ingress.kubernetes.io/proxy-connect-timeout: "30"
-    nginx.ingress.kubernetes.io/auth-keepalive-timeout: "300"
-    nginx.ingress.kubernetes.io/proxy-body-size: "0"
 
 aws:
   className: "alb"

@@ -43,11 +43,18 @@ spec:
       schedulerName: {{ $.Values.schedulerName | quote }}
       {{- end }}
       serviceAccountName: {{ include "arkcase.serviceAccountName" $ | quote }}
-      securityContext: {{- include "arkcase.securityContext" $ | nindent 8 }}
+      {{- /* Samba runs as non-root, so it needs this sysctl to listen on the low ports (389, 636, ...) */}}
+      {{- $securityContext := (include "arkcase.securityContext" $ | fromYaml) }}
+      {{- $portSysctl := "net.ipv4.ip_unprivileged_port_start" }}
+      {{- $sysctls := list (dict "name" $portSysctl "value" "0") }}
+      {{- range ($securityContext.sysctls | default list) }}
+        {{- if ne .name $portSysctl }}
+          {{- $sysctls = append $sysctls . }}
+        {{- end }}
+      {{- end }}
+      securityContext: {{- set $securityContext "sysctls" $sysctls | toYaml | nindent 8 }}
       initContainers:
-        {{- include "arkcase.initDependencies.container" $ | nindent 8 }}
-      containers:
-        - name: samba
+        - name: init-provision
           {{- include "arkcase.image" $ | nindent 10 }}
           env: {{- include "arkcase.tools.baseEnv" $ | nindent 12 }}
             {{- include "arkcase.acme.env" $ | nindent 12 }}
@@ -77,13 +84,74 @@ spec:
             - name: NOCOMPLEXITY
               value: "true"
             - name: SERVICE_NAME
-              value: {{ include "arkcase.name" $ | quote }}
+              value: &serviceName {{ include "arkcase.name" $ | quote }}
             - name: SEED_DIR
               value: &seedDir "/app/secrets"
+          command: [ "/usr/local/bin/provision" ]
+          resources: {{- include "arkcase.resources" $ | nindent 12 }}
+          # This container needs SYS_ADMIN due to how Samba initializes its
+          # provisioning. However, once that's done, this can be safely dropped.
+          securityContext:
+            # Provisioning needs root (the runtime doesn't): it also hands the
+            # state and the logs over to the image's (non-root) runtime user
+            runAsUser: 0
+            runAsNonRoot: false
+            capabilities:
+              add: ["SYS_ADMIN"]
+          volumeMounts:
+            {{- include "arkcase.accounts.volumeMount" (dict "ctx" $ "type" "admin") | nindent 12 }}
+            {{- include "arkcase.accounts.volumeMount" (dict "ctx" $ "type" "shared") | nindent 12 }}
+            - name: &dataVol "data"
+              mountPath: &dataDir "/var/lib/samba"
+            - name: &configMap "configmap"
+              mountPath: "/app/init/init.d/000-init-seeds-wrapper"
+              subPath: &initSeedsWrapper "init-seeds-wrapper"
+              readOnly: true
+            - name: *configMap
+              mountPath: "/usr/local/bin/init-seeds"
+              subPath: &initSeeds "init-seeds"
+              readOnly: true
+            - name: &secrets "secrets"
+              mountPath: *seedDir
+              readOnly: true
+            - name: &logsVol "logs"
+              mountPath: &logsDir "/var/log/samba"
+        {{- include "arkcase.initDependencies.container" $ | nindent 8 }}
+      containers:
+        - name: samba
+          {{- include "arkcase.image" $ | nindent 10 }}
+          env: {{- include "arkcase.tools.baseEnv" $ | nindent 12 }}
+            {{- include "arkcase.acme.env" $ | nindent 12 }}
+            - name: SPLIT_PROVISIONER
+              value: "true"
+            - name: DOMAIN
+              valueFrom:
+                secretKeyRef:
+                  name: *secretName
+                  key: DOMAIN_NAME
+            - name: DOMAINPASS
+              valueFrom:
+                secretKeyRef:
+                  name: *secretName
+                  key: DOMAIN_PASSWORD
+            - name: DOMAIN_REALM
+              valueFrom:
+                secretKeyRef:
+                  name: *secretName
+                  key: DOMAIN_REALM
+            - name: JOIN
+              value: "false"
+            #- name: JOINSITE
+            #  value: ""
+            - name: INSECURELDAP
+              value: "false"
+            - name: MULTISITE
+              value: "false"
+            - name: NOCOMPLEXITY
+              value: "true"
+            - name: SERVICE_NAME
+              value: *serviceName
           {{- include "arkcase.subsystem.ports" $ | nindent 10 }}
-          {{- if $.Values.command }}
-          command: {{- $.Values.command | toYaml | nindent 12 }}
-          {{- end }}
           resources: {{- include "arkcase.resources" $ | nindent 12 }}
           securityContext: {{- include "arkcase.securityContext" (dict "ctx" $ "container" "samba") | nindent 12 }}
           volumeMounts:
@@ -92,20 +160,12 @@ spec:
             {{- include "arkcase.accounts.volumeMount" (dict "ctx" $ "type" "shared") | nindent 12 }}
             - name: &initVol "init"
               mountPath: "/app/init"
-            - name: "data"
-              mountPath: "/var/lib/samba"
-            - name: "logs"
-              mountPath: "/var/log/samba"
-            - name: &secrets "secrets"
+            - name: *dataVol
+              mountPath: *dataDir
+            - name: *logsVol
+              mountPath: *logsDir
+            - name: *secrets
               mountPath: *seedDir
-              readOnly: true
-            - name: &configMap "configmap"
-              mountPath: "/app/init/init.d/000-init-seeds-wrapper"
-              subPath: &initSeedsWrapper "init-seeds-wrapper"
-              readOnly: true
-            - name: *configMap
-              mountPath: "/usr/local/bin/init-seeds"
-              subPath: &initSeeds "init-seeds"
               readOnly: true
       volumes:
         {{- include "arkcase.acme.volume" $ | nindent 8 }}
