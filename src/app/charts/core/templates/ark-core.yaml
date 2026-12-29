@@ -92,7 +92,7 @@ spec:
       {{- if $serviceAccountName }}
       serviceAccountName: {{ $serviceAccountName | quote }}
       {{- end }}
-      securityContext: {{- include "arkcase.securityContext" $ | nindent 8 }}
+      securityContext: {{- include "arkcase.core.seed-content.podSecurityContext" (dict "ctx" $ "seed" true) | nindent 8 }}
       initContainers:
         - name: init-deployer
           {{- include "arkcase.image" (dict "ctx" $ "name" "deployer" "repository" "arkcase/deployer") | nindent 10 }}
@@ -176,6 +176,7 @@ spec:
         {{- include "arkcase.initDependencies.container" (dict "ctx" $ "name" "init-dependencies") | nindent 8 }}
         - name: init-seed-content
           {{- include "arkcase.image" (dict "ctx" $ "name" "seed-content" "repository" "arkcase/nettest") | nindent 10 }}
+          securityContext: {{- include "arkcase.core.seed-content.securityContext" (dict "ctx" $ "gid" $devGid) | nindent 12 }}
           {{- $contentScript := printf "/seed-content.%s" $content.dialect }}
           {{- $contentData := printf "%s.yaml" $contentScript }}
           command: [ "/usr/local/bin/only-once" ]
