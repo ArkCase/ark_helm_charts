@@ -1,0 +1,132 @@
+#!/bin/bash
+
+set -euo pipefail
+. /.functions
+
+is_id_assigned()
+{
+	local DB="${1}"
+	local ID="${2}"
+	/usr/bin/getent "${DB}" | awk -F ':' '{ print $3 }' | sort -nu | grep -q "^${ID}$" && return 0
+	return 1
+}
+
+get_name()
+{
+	local DB="${1}"
+	local ID="${2}"
+	IFS=":" read NAME REST < <(/usr/bin/getent "${DB}" "${ID}")
+	echo "${NAME}"
+}
+
+is_uid_assigned()
+{
+	is_id_assigned "passwd" "${1}"
+	return ${?}
+}
+
+get_user_name()
+{
+	get_name "passwd" "${1}"
+}
+
+is_gid_assigned()
+{
+	is_id_assigned "group" "${1}"
+	return ${?}
+}
+
+is_in_group()
+{
+	local USER="${1}"
+	shift
+}
+
+get_group_name()
+{
+	get_name "group" "${1}"
+}
+
+get_missing_groups()
+{
+	local USER="${1}"
+	shift
+	local CURRENT_GROUPS="$(/usr/bin/id -nG "${USER}" | /usr/bin/tr '[[:space:]]' '\n' | /usr/bin/sort -u)"
+	local MISSING=()
+	for n in "${@}" ; do
+		/usr/bin/egrep -q "^${n}$" <<< "${CURRENT_GROUPS}" || MISSING+=("${n}")
+	done
+	echo -n "${MISSING[@]}"
+}
+
+# This is the command that we will turn into at the end ...
+CMD=("${@}")
+
+# Get the ID for the current user or the sudo user, as appropriate
+CUR_UID="$(/usr/bin/id -u)" || fail "Failed to compute the current user's ID"
+
+
+set_or_default APP_USER_HOME "$(/usr/bin/getent passwd "${APP_USER}" | /usr/bin/cut -d ':' -f 6)"
+export APP_USER_HOME
+
+# If we're in development mode, we need to check if we have to swap
+# UIDs using superuser magic ... if there's no swap needed, then we
+# simply don't even escalate or do anything
+CHANGE_UID="false"
+if $(to_boolean "${DEVELOPMENT:-"false"}") ; then
+
+	set_or_default DEV_USER "developer"
+	set_or_default DEV_UID "1000"
+	[[ "${DEV_UID}" =~ ^[1-9][0-9]*$ ]] || fail "The DEV_UID ${DEV_UID} is not a valid number"
+
+	set_or_default DEV_GROUP "${DEV_USER}"
+	set_or_default DEV_GID "${DEV_UID}"
+	[[ "${DEV_GID}" =~ ^[1-9][0-9]*$ ]] || fail "The DEV_GID ${DEV_GID} is not a valid number"
+
+	# If the current user ID is not the same as DEV_UID, we have work to do!
+	[ ${CUR_UID} != ${DEV_UID} ] && CHANGE_UID="true"
+fi
+
+# So we only work our magic if/when necessary
+if "${CHANGE_UID}" || [ ${CUR_UID} -eq 0 ] ; then
+
+	# First things first: ALWAYS escalate privileges if necessary as our first step
+	[ ${CUR_UID} -eq 0 ] || exec /usr/bin/sudo --non-interactive --preserve-env "PATH=${PATH}" "${0}" "${@}"
+
+	# We have to do the group first, b/c it's used when creating the user...
+	if is_gid_assigned "${DEV_GID}" ; then
+		DEV_GROUP="$(get_group_name "${DEV_GID}")"
+		say "Using the existing development group named [${DEV_GROUP}] (id=${DEV_GID})"
+	else
+		say "Creating a new development group named [${DEV_GROUP}] (id=${DEV_GID})"
+		/usr/sbin/groupadd --gid "${DEV_GID}" "${DEV_GROUP}"
+	fi
+
+	if is_uid_assigned "${DEV_UID}" ; then
+		DEV_USER="$(get_user_name "${DEV_UID}")"
+		say "Using the existing development user named [${DEV_USER}] (id=${DEV_UID})"
+	else
+		say "Creating a new development user named [${DEV_USER}] (id=${DEV_UID}), home = [${APP_USER_HOME}]"
+		/usr/sbin/useradd --uid "${DEV_UID}" --gid "${DEV_GROUP}" --home-dir "${APP_USER_HOME}" --groups "${ACM_GROUP},${APP_GROUP}" "${DEV_USER}"
+	fi
+
+	for n in "${APP_USER}" "${DEV_USER}" ; do
+		MISSING_GROUPS=($(get_missing_groups "${n}" "${DEV_GROUP}" "${ACM_GROUP}" "${APP_GROUP}"))
+		if [ ${#MISSING_GROUPS[@]} -gt 0 ] ; then
+			say "Adding the user ${n} to groups [${MISSING_GROUPS[@]}]"
+			/usr/sbin/usermod --append --groups "$(IFS="," ; echo "${MISSING_GROUPS[*]}")" "${n}"
+		fi
+	done
+
+	# Fix the permissions in the home directory
+	say "Fixing the permissions for development mode..."
+	/usr/bin/chgrp -R "${ACM_GROUP}" "${BASE_DIR}" &>/dev/null || true
+	/usr/bin/chmod -R g+w "${BASE_DIR}" &>/dev/null || true
+
+	# We need to change our ID regardless ...
+	say "Development mode is active, will run as: $(/usr/bin/id "${DEV_USER}")"
+	CMD=(/usr/bin/sudo --non-interactive --preserve-env -u "${DEV_USER}" "PATH=${PATH}" "${CMD[@]}")
+fi
+
+# Do the actual deed ...
+execute "${CMD[@]}"
