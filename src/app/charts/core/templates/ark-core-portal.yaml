@@ -6,9 +6,12 @@
   {{- $devGid := (empty $dev) | ternary 1997 $dev.gid | int64 -}}
   {{- $cluster := (include "arkcase.cluster" $ | fromYaml) -}}
   {{- $replicas := (min 4 ($cluster.replicas | int)) -}}
-  {{- $serviceAccountName := (include "arkcase.serviceAccountName" $) }}
-  {{- $serviceAccountName = (or (empty $serviceAccountName) (eq "default" $serviceAccountName)) | ternary (include "arkcase.fullname" $) $serviceAccountName }}
-  {{- $roleName := (printf "%s-config-access" $serviceAccountName) }}
+  {{- $fullName := (include "arkcase.fullname" $) -}}
+  {{- $extraName := (printf "%s-extra" $fullName) -}}
+  {{- $serviceAccountName := (include "arkcase.serviceAccountName" $) -}}
+  {{- $serviceAccountName = (or (empty $serviceAccountName) (eq "default" $serviceAccountName)) | ternary (include "arkcase.fullname" $) $serviceAccountName -}}
+  {{- $roleName := (printf "%s-config-access" $serviceAccountName) -}}
+  {{- $clusterName := "arkcase-portal" -}}
 ---
 apiVersion: v1
 kind: ServiceAccount
@@ -97,6 +100,7 @@ spec:
       name: {{ include "arkcase.fullname" $ | quote }}
       namespace: {{ $.Release.Namespace | quote }}
       labels: {{- include "arkcase.labels.service" $ | nindent 8 }}
+        {{- include "arkcase.cluster.tomcat.label" $clusterName | nindent 8 }}
         {{- include "arkcase.labels.deploys" "arkcase,alfresco" | nindent 8 }}
         {{- with ($.Values.labels).common }}
         {{- toYaml . | nindent 8 }}
@@ -141,6 +145,7 @@ spec:
       {{- if $serviceAccountName }}
       serviceAccountName: {{ $serviceAccountName | quote }}
       {{- end }}
+      automountServiceAccountToken: {{ include "arkcase.serviceAccount.automountToken" $ }}
       securityContext: {{- include "arkcase.securityContext" $ | nindent 8 }}
       terminationGracePeriodSeconds: 15
       initContainers:
@@ -194,9 +199,18 @@ spec:
       containers:
         - name: portal
           {{- include "arkcase.image" (dict "ctx" $ "name" "portal" "repository" "arkcase/core") | nindent 10 }}
+          envFrom:
+            - prefix: "ARK_EXTRA_SECRET_"
+              secretRef:
+                name: &extra-name {{ $extraName | quote }}
+                optional: true
+            - prefix: "ARK_EXTRA_CONF_"
+              configMapRef:
+                name: *extra-name
+                optional: true
           env: {{- include "arkcase.tools.baseEnv" $ | nindent 12 }}
             {{- include "arkcase.cluster.env" $ | nindent 12 }}
-            {{- include "arkcase.cluster.tomcat.env" $ | nindent 12 }}
+            {{- include "arkcase.cluster.tomcat.env" (dict "ctx" $ "name" $clusterName) | nindent 12 }}
             {{- include "arkcase.acme.env" $ | nindent 12 }}
             {{- include "arkcase.subsystem-access.env" $ | nindent 12 }}
             {{- include "arkcase.core.extra-env.env" $ | nindent 12 }}
@@ -247,8 +261,6 @@ spec:
               value: >-
                 -XX:MinRAMPercentage=50.0
                 -XX:MaxRAMPercentage=80.0
-                -Dhazelcast.shutdownhook.policy=GRACEFUL
-                -Dhazelcast.cluster.version.auto.upgrade.enabled=true
                 -Dcom.sun.management.jmxremote.port=7091
                 -Dcom.sun.management.jmxremote.authenticate=false
                 -Dcom.sun.management.jmxremote.ssl=false
@@ -299,4 +311,5 @@ spec:
 
   {{- include "arkcase.persistence.declareResources" (dict "ctx" $ "volume" "logs") | nindent 0 }}
 
+  {{- include "arkcase.pdb" (dict "ctx" $ "replicas" $replicas) }}
 {{- end -}}

@@ -69,6 +69,7 @@ spec:
       schedulerName: {{ .value | quote }}
       {{- end }}
       serviceAccountName: {{ include "arkcase.serviceAccountName" $ | quote }}
+      automountServiceAccountToken: {{ include "arkcase.serviceAccount.automountToken" $ }}
       securityContext: {{- include "arkcase.securityContext" $ | nindent 8 }}
       terminationGracePeriodSeconds: 15
       initContainers:
@@ -159,4 +160,5 @@ spec:
     {{- include "arkcase.persistence.volumeClaimTemplate" (dict "ctx" $ "name" "data") | nindent 4 }}
 
   {{- include "arkcase.persistence.declareResources" (dict "ctx" $ "volume" "data") | nindent 0 }}
+  {{- include "arkcase.pdb" (dict "ctx" $ "replicas" $nodes "budget" (dict "maxUnavailable" "25%")) }}
 {{- end }}

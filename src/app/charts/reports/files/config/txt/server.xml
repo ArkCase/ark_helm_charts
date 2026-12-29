@@ -111,7 +111,8 @@
                useBodyEncodingForURI="true">
         <UpgradeProtocol className="org.apache.coyote.http2.Http2Protocol" />
         <SSLHostConfig protocols="TLSv1.3" certificateVerification="none">
-            <Certificate certificateKeyFile="${SSL_PRIVATE_KEY}"
+            <Certificate certificateKeyFile="${SSL_PRIVATE_KEY_ENCRYPTED}"
+                         certificateKeyPassword="${SSL_PASSWORD}"
                          certificateFile="${SSL_CERTIFICATE_TOMCAT}"
                          certificateChainFile="${SSL_CA_INT}"
                          type="RSA" />
@@ -149,8 +150,12 @@
                resourceName="UserDatabase"/>
       </Realm>
 
+      <!-- We turn off autoDeploy for security -->
+      <!-- The context descriptors (conf/Catalina/localhost by default) live under the
+           temp directory, so conf/ needn't be writable -->
       <Host name="localhost"  appBase="webapps"
-            unpackWARs="true" autoDeploy="true" workDir="${WORK_DIR}">
+            xmlBase="${java.io.tmpdir}/conf/Catalina/localhost"
+            unpackWARs="true" autoDeploy="false" workDir="${WORK_DIR}">
 
         <!-- SingleSignOn valve, share authentication between web applications
              Documentation at: /docs/config/valve.html -->
@@ -162,7 +167,7 @@
              Documentation at: /docs/config/valve.html
              Note: The pattern used is equivalent to using pattern="common" -->
         <Valve className="org.pentaho.tomcat.logvalve.FilteredAccessLogValve" directory="${TOMCAT_LOGS_DIR}"
-               prefix="localhost_access" suffix=".log"
+               prefix="localhost_access" suffix=".log" maxDays="90"
                pattern="%h %l %u %t &quot;%r&quot; %s %b" />
         <Valve className="org.apache.catalina.valves.ErrorReportValve"
                showServerInfo="false"

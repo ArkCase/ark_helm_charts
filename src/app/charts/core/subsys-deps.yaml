@@ -1,4 +1,4 @@
-network/arkcase:
+network/main:
   enabled: true
   mode: all
   template:
@@ -63,6 +63,10 @@ settings:
       username: PORTAL_ADMIN_USERNAME
       password: PORTAL_ADMIN_PASSWORD
       url: PORTAL_ADMIN_URL
+    preauth:
+      shared-secret: ARKCASE_PREAUTH_SHARED_SECRET
+    reports:
+      password: ARKCASE_REPORTS_SHARED_KEY
 
   app:
     main:
@@ -177,6 +181,9 @@ settings:
       url: ARKCASE_REPORTS_URL
       username: ARKCASE_REPORTS_USERNAME
       password: ARKCASE_REPORTS_PASSWORD
+
+    etl:
+      url: ARKCASE_REPORTS_ETL_URL
 
   messaging:
     arkcase:

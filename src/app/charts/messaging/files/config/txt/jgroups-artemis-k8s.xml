@@ -6,41 +6,45 @@
 	<TCP
 		bind_addr="NON_LOOPBACK"
 		bind_port="7800"
+		non_blocking_sends="true"
 		port_range="0"
 		recv_buf_size="5M"
 		send_buf_size="1M"
-		sock_conn_timeout="300"
+		sock_conn_timeout="2000"
 		thread_naming_pattern="cl"
 		thread_pool.min_threads="0"
 		thread_pool.max_threads="500"
 		thread_pool.keep_alive_time="30000"
+		tls.enabled="true"
+		tls.client_auth="NEED"
+		tls.keystore_path="${JAVA_KEYSTORE}"
+		tls.keystore_password="${JAVA_KEYSTORE_PASSWORD}"
+		tls.keystore_type="${JAVA_KEYSTORE_TYPE}"
+		tls.keystore_alias="${JAVA_KEY_ALIAS}"
+		tls.truststore_path="${JAVA_TRUSTSTORE}"
+		tls.truststore_password="${JAVA_TRUSTSTORE_PASSWORD}"
+		tls.truststore_type="${JAVA_TRUSTSTORE_TYPE}"
 	/>
 
 	<org.jgroups.protocols.kubernetes.KUBE_PING
-		port_range="1"
+		port_range="0"
 		namespace="${DNS_NAMESPACE}"
-		labels="app.kubernetes.io/instance=${RELEASE_NAME},app.kubernetes.io/name=${SUBSYS_CURRENT},app.kubernetes.io/service-support=true"
+		labels="jgroups.armedia.com/artemis=true"
 	/>
 
 	<MERGE3
-		max_interval="30000"
-		min_interval="10000"
+		min_interval="5000"
+		max_interval="15000"
 	/>
 
-	<FD_SOCK
-		start_port="0"
-	/>
-
-	<FD_ALL
+	<FD_ALL3
 		timeout="10000"
-		interval="3000"
+		interval="2000"
 	/>
 
-	<VERIFY_SUSPECT
+	<VERIFY_SUSPECT2
 		timeout="1500"
 	/>
-
-	<BARRIER />
 
 	<pbcast.NAKACK2
 		xmit_interval="500"
@@ -62,28 +66,24 @@
 		max_bytes="8m"
 	/>
 
-	<pbcast.GMS
-		print_local_addr="true"
-		join_timeout="3000"
+	<AUTH
+		auth_class="com.armedia.jgroups.auth.HmacToken"
+		auth_token.auth_value="${ARTEMIS_CLUSTER_PASSWORD}"
+		auth_token.max_age="60000"
 	/>
 
-	<MFC
-		max_credits="2M"
+	<pbcast.GMS
+		print_local_addr="true"
+		join_timeout="5000"
+	/>
+
+	<UFC
+		max_credits="4M"
 		min_threshold="0.4"
 	/>
 
-	<FRAG2
+	<FRAG3
 		frag_size="60K"
-	/>
-
-	<pbcast.STATE_TRANSFER />
-
-	<CENTRAL_LOCK2 />
-
-	<COUNTER />
-
-	<STOMP
-		port="9000"
 	/>
 
 </config>
