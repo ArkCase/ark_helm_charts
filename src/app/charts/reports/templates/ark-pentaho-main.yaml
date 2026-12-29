@@ -5,9 +5,10 @@
   {{- $serviceName := (include "arkcase.service.name" $) -}}
   {{- $cluster := (include "arkcase.cluster" $ | fromYaml) -}}
   {{- $replicas := (min 4 ($cluster.replicas | int)) -}}
-  {{- $serviceAccountName := (include "arkcase.serviceAccountName" $) }}
-  {{- $serviceAccountName = (or (empty $serviceAccountName) (eq "default" $serviceAccountName)) | ternary $fullName $serviceAccountName }}
-  {{- $roleName := (printf "%s-cluster-membership" $serviceAccountName) }}
+  {{- $serviceAccountName := (include "arkcase.serviceAccountName" $) -}}
+  {{- $serviceAccountName = (or (empty $serviceAccountName) (eq "default" $serviceAccountName)) | ternary $fullName $serviceAccountName -}}
+  {{- $roleName := (printf "%s-cluster-membership" $serviceAccountName) -}}
+  {{- $clusterName := "pentaho" -}}
 ---
 apiVersion: v1
 kind: ServiceAccount
@@ -66,6 +67,7 @@ spec:
       name: *fullName
       namespace: {{ $.Release.Namespace | quote }}
       labels: {{- include "arkcase.labels.service" $ | nindent 8 }}
+        {{- include "arkcase.cluster.tomcat.label" $clusterName | nindent 8 }}
         {{- include "arkcase.labels.deploys" "pentaho" | nindent 8 }}
         {{- with ($.Values.labels).common }}
         {{- toYaml . | nindent 8 }}
@@ -110,6 +112,7 @@ spec:
       {{- if $serviceAccountName }}
       serviceAccountName: {{ $serviceAccountName | quote }}
       {{- end }}
+      automountServiceAccountToken: {{ include "arkcase.serviceAccount.automountToken" $ }}
       securityContext: {{- include "arkcase.securityContext" $ | nindent 8 }}
       terminationGracePeriodSeconds: 15
       initContainers:
@@ -162,7 +165,7 @@ spec:
           env: {{- include "arkcase.tools.baseEnv" $ | nindent 12 }}
             {{- include "arkcase.subsystem-access.env" $ | nindent 12 }}
             {{- include "arkcase.cluster.env" $ | nindent 12 }}
-            {{- include "arkcase.cluster.tomcat.env" $ | nindent 12 }}
+            {{- include "arkcase.cluster.tomcat.env" (dict "ctx" $ "name" $clusterName) | nindent 12 }}
             {{- include "arkcase.acme.env" $ | nindent 12 }}
             {{- include "arkcase.pentaho.jdbc-urls" $ | nindent 12 }}
             {{- include "arkcase.pentaho.extraDataSources.env" $ | nindent 12 }}
@@ -191,14 +194,17 @@ spec:
             {{- end }}
             - name: ARKCASE_ENTERPRISE
               value: {{ not (empty (include "arkcase.enterprise" $)) | toString | quote }}
+            # Uncomment these when MR#6873 is merged
+            # - name: ARKCASE_SHARED_KEY
+            #   value: "$(ARKCASE_PASSWORD)"
             - name: SESSION_COOKIE_NAME
               value: "PENTAHO_SESSIONID"
             - name: JAVA_TOOL_OPTIONS
               value: >-
                 {{ include "arkcase.fips.java-options" $ }}
-          {{- include "arkcase.subsystem.ports" (dict "ctx" $ "name" "pentaho") | nindent 10 }}
+          {{- include "arkcase.subsystem.ports" (dict "ctx" $ "name" "main") | nindent 10 }}
           resources: {{- include "arkcase.resources" $ | nindent 12 }}
-          securityContext: {{- include "arkcase.securityContext" (dict "ctx" $ "container" "pentaho") | nindent 12 }}
+          securityContext: {{- include "arkcase.securityContext" (dict "ctx" $ "container" "main") | nindent 12 }}
           lifecycle:
             preStop:
               exec:
@@ -220,7 +226,7 @@ spec:
             {{- include "arkcase.file-resource.volumeMount" (dict "ctx" $ "mountPath" "/app/pentaho/pentaho-server/pentaho-solutions/system/jackrabbit/repository.xml") | nindent 12 }}
             {{- include "arkcase.file-resource.volumeMount" (dict "ctx" $ "mountPath" "/app/pentaho/pentaho-server/pentaho-solutions/system/applicationContext-security-ldap.properties") | nindent 12 }}
             {{- include "arkcase.file-resource.volumeMount" (dict "ctx" $ "mountPath" "/app/lb/run-liquibase-updates") | nindent 12 }}
-            {{- include "arkcase.file-resource.volumeMount" (dict "ctx" $ "mountPath" "/entrypoint") | nindent 12 }}
+            {{- include "arkcase.file-resource.volumeMount" (dict "ctx" $ "mountPath" "/usr/local/bin/entrypoint") | nindent 12 }}
             {{- include "arkcase.file-resource.volumeMount" (dict "ctx" $ "mountPath" "/config-pre.sh") | nindent 12 }}
             {{- include "arkcase.file-resource.volumeMount" (dict "ctx" $ "mountPath" "/config-post.sh") | nindent 12 }}
             {{- include "arkcase.file-resource.volumeMount" (dict "ctx" $ "mountPath" "/usr/local/bin/install-reports") | nindent 12 }}
@@ -273,4 +279,5 @@ spec:
   {{- include "arkcase.persistence.declareResources" (dict "ctx" $ "volume" "data") | nindent 0 }}
   {{- include "arkcase.persistence.declareResources" (dict "ctx" $ "volume" "logs") | nindent 0 }}
 
+  {{- include "arkcase.pdb" (dict "ctx" $ "replicas" $replicas) }}
 {{- end }}

@@ -42,6 +42,7 @@ spec:
         {{- toYaml . | nindent 8 }}
         {{- end }}
     spec:
+      automountServiceAccountToken: {{ include "arkcase.serviceAccount.automountToken" $ }}
       affinity:
         nodeAffinity:
           requiredDuringSchedulingIgnoredDuringExecution:
@@ -110,4 +111,5 @@ spec:
       {{- with $.Values.tolerations }}
       tolerations: {{- toYaml . | nindent 8 }}
       {{- end }}
+  {{- include "arkcase.pdb" (dict "ctx" $ "replicas" $replicas) }}
 {{- end -}}

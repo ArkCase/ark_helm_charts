@@ -18,7 +18,7 @@ configuration:
 
 resources:
   development:
-    arkcase:
+    main:
       limits: "3Gi,2"
 
 # Please leave the `replicaCount` to 1 for the time being. Clustering is not
@@ -35,12 +35,12 @@ image:
   registry: "public.ecr.aws"
 
   # Overrides the image tag whose default is the chart appVersion.
-  arkcase: &arkcase
+  main: &main
     repository: "arkcase/core"
     tag: "4.0.0"
 
   portal:
-    <<: *arkcase
+    <<: *main
 
   deployer:
     repository: "arkcase/deployer"
@@ -91,7 +91,7 @@ securityContext:
   # fsGroup: &fsGroup 1997
   # fsGroupChangePolicy: OnRootMismatch
 
-  arkcase:
+  main:
     # capabilities:
     #   drop:
     #   - ALL
@@ -144,19 +144,40 @@ persistence:
 # The volume where the data will be stored (RTFM for more info on how to
 # properly declare volumes)
 
+#
+# ArkCase connects to services outside of the namespace (i.e. e-mail, SSO,
+# externally-provided subsystems), so its pods may egress beyond it
+#
+networkPolicy:
+  externalAccess: true
+  # The config server reads ConfigMaps and Secrets (cloud-mapper), and Tomcat (CloudMembershipService)
+  # and JGroups (KUBE_PING) discover their peers, through the Kubernetes API
+  kubeApiAccess: true
+
 service:
   canDebug: true
 
-  arkcase:
+  main:
     ports:
       - name: https
         protocol: TCP
         port: &https 8443
-      - name: hazelcast
-        protocol: TCP
-        port: 5710
 
-    probes: &arkcaseProbes
+    # Ports the Service doesn't publish, but the pods use among themselves
+    ingress:
+      # Tomcat clustering (SimpleTcpCluster's default receiver)
+      - name: tomcat-cluster
+        port: 4000
+        from: peers
+      # JGroups (jgroups.xml): the TCP transport, and FD_SOCK2 (the transport's port + 100)
+      - name: jgroups
+        port: 7800
+        from: peers
+      - name: jgroups-fd
+        port: 7900
+        from: peers
+
+    probes: &mainProbes
       enabled: true
       spec:
         initialDelaySeconds: 0
@@ -188,10 +209,17 @@ service:
         protocol: TCP
         port: &https 8443
 
+    # Ports the Service doesn't publish, but the pods use among themselves
+    ingress:
+      # Tomcat clustering (SimpleTcpCluster's default receiver)
+      - name: tomcat-cluster
+        port: 4000
+        from: peers
+
     probes:
-      <<: *arkcaseProbes
+      <<: *mainProbes
       readiness:
         httpGet:
           scheme: HTTPS
-          path: "/arkcase/external-portal/rest/request/authenticatedMode"
+          path: "/arkcase/external-portal/rest/request/anonymous-mode"
           port: *https

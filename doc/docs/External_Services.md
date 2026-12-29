@@ -32,6 +32,8 @@ In general, the Helm chart needs to be told which secret(s) describe the access 
 
 ***NOTE**: if you opt for this approach, the responsiblity falls to you to properly provision, configure, and initialize said systems __before__ you boot up ArkCase to interface with them. ArkCase will only make a _best effort_ attempt to wait for those services to come online by way of TCP connectivity tests. If this type of check is insufficient, then you must provide the means to delay ArkCase bootup until those services are available for its consumption.*
 
+***NOTE**: the deployment's [network policies](Network_Policies.md) only let some of its pods reach addresses outside of it, and only public ones by default. Externally-provided services on private addresses (i.e. an RDS instance, or a server in your network) must be [allowed explicitly](Network_Policies.md#external-private).*
+
 The general gist of subsystem configuration is as follows:
 
 ```yaml
@@ -481,6 +483,18 @@ global:
     # the given key in the secret contains a PEM certificate chain that is
     # to be added into the pod's trusts, just like the PEM example, above.
     - secret://ca-trusts-secret#ca.crt
+
+    # Either form may name the namespace the resource lives in, as
+    # configMap://configMapName@namespace#key or secret://secretName@namespace#key.
+    # See below for how resources in other namespaces are handled.
+    - configMap://ca-trusts-cm@cert-manager#ca-trusts.pem
+
+    # Alternatively, either form may be written as (configMap|secret)://[namespace/]name/key
+    # (the key may also follow a #, as above, and the scheme is case-insensitive).
+    - configMap://cert-manager/ca-trusts-cm/ca-trusts.pem
+    - secret://ca-trusts-secret/ca.crt
 ```
 
 You can add any number of certificates or pointers/URLs to certificates here. Only CA certificates (`basicConstraints.CA=TRUE`) will be added to the trust stores.
+
+A `configMap://` or `secret://` trust without a namespace, or whose namespace is the release's own, is mounted directly from that resource. Pods can't mount configMaps or secrets from other namespaces, so for any other namespace the resource is cloned into the release's namespace during the install or upgrade (as `${releaseName}-trust-copy-${hash}`, the hash being of `resourceName@namespace`), and the pods mount the clone. The clone holds only the keys the trusts reference (a cloned secret is always `Opaque`). The install or upgrade fails if the original doesn't exist. When rendering offline (i.e. `helm template`), the original can't be read, so the clone is rendered without data.
