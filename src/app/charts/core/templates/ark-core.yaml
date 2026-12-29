@@ -373,6 +373,25 @@ spec:
             - name: *warsVol
               mountPath: "/app/tomcat/webapps"
             {{- include "arkcase.core.dev.runMounts" $ | nindent 12 }}
+            {{- /* The developer-mode scripts may only be available in development mode */}}
+            {{- if $dev }}
+            - name: *configMap
+              mountPath: "/usr/local/bin/entrypoint"
+              subPath: &devEntrypoint "entrypoint"
+              readOnly: true
+            - name: *configMap
+              mountPath: "/usr/local/bin/run-developer"
+              subPath: &runDeveloper "run-developer"
+              readOnly: true
+            - name: *configMap
+              mountPath: "/usr/local/bin/become-developer"
+              subPath: &becomeDeveloper "become-developer"
+              readOnly: true
+            - name: *configMap
+              mountPath: "/etc/sudoers.d/02-developer-mode"
+              subPath: &developerModeSudoers "02-developer-mode"
+              readOnly: true
+            {{- end }}
             - name: *configMap
               mountPath: "/usr/local/bin/tomcat-live"
               subPath: &tomcatLive "tomcat-live"
@@ -649,6 +668,20 @@ spec:
             name: {{ $fullName | quote }}
             defaultMode: 0444
             items:
+              {{- if $dev }}
+              - key: *devEntrypoint
+                path: *devEntrypoint
+                mode: 0555
+              - key: *runDeveloper
+                path: *runDeveloper
+                mode: 0555
+              - key: *becomeDeveloper
+                path: *becomeDeveloper
+                mode: 0555
+              - key: *developerModeSudoers
+                path: *developerModeSudoers
+                mode: 0440
+              {{- end }}
               - key: *deploy
                 path: *deploy
                 mode: 0555
